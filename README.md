@@ -6,7 +6,7 @@ TRISMEGISTUS is a host-aware, bi-level evolutionary framework and Nextflow DSL2 
 
 Core Capabilities & Architecture
 
-Unlike static logic compilers (such as Cello) or deterministic ODE optimizers, TRISMEGISTUS accounts for low-copy-number molecular noise, transcriptional/translational delays, and shared cellular resource bottlenecks:
+Unlike static logic compilers  or deterministic ODE optimizers, TRISMEGISTUS accounts for low-copy-number molecular noise, transcriptional/translational delays, and shared cellular resource bottlenecks:
 
 Structural Audit & Timescale Filtering (VALIDATE_AND_OPENLOOP):
 
@@ -14,7 +14,7 @@ Checks structural controllability and observability across the reaction stoichio
 
 Simulates the uncontrolled (Open Loop) stochastic ensemble to establish baseline operating ranges.
 
-Passes ideal user-defined target curves $y_{\text{ideal}, i}(t)$ through a first-order physical relaxation filter ($\tau_i \dot{y}_{\text{ref}, i} + y_{\text{ref}, i} = y_{\text{ideal}, i}(t)$) matched to each variable's characteristic timescale $\tau_i$.
+Passes ideal user-defined target curves $y_{\text{ideal}, i}(t)$ through a first-order physical relaxation filter $\tau_i \dot{y}_{\text{ref}, i} + y_{\text{ref}, i} = y_{\text{ideal}, i}(t)$ matched to each variable's characteristic timescale $\tau_i$.
 
 Biophysically-Constrained Oracle & Noise-Floor Calibration (ORACLE_AND_NOISE_FLOOR):
 
