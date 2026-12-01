@@ -1,0 +1,131 @@
+name: "T7_GFP_Inclusion_Bodies"
+
+host:
+  mu_max: 1.04                 # Макс. скорость деления (1/ч)
+  v_cell_fL: 1.0               # Объём клетки (фЛ)
+  k_rnase_saturation: 500.0    # Порог насыщения РНКазы E / Hfq (молекул)
+  spatial_field: null          # 0D-режим (без пространственного градиента)
+
+species:
+  - name: T7_RNAP
+    x0: 20.0
+    tau_min: 35.0
+    w_tx: 0.015
+    w_tl: 0.030
+
+  - name: mRNA_G
+    x0: 1.0
+    tau_min: 3.0
+    w_tx: 0.025
+    w_tl: 0.090                # Основной потребитель пула рибосом
+
+  - name: GFP_sol
+    x0: 0.0
+    tau_min: 40.0
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: GFP_ib
+    x0: 0.0
+    tau_min: 60.0
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: Stress
+    x0: 5.0
+    tau_min: 15.0
+    w_tx: 0.005
+    w_tl: 0.010
+
+parameters:
+  k_t7_ind: 15.0               # Синтез T7 РНКП при индукции (молек/ч)
+  k_tx_gfp: 120.0              # Транскрипция мРНК GFP (1/ч)
+  k_tl_gfp: 300.0              # Трансляция белка GFP (1/ч)
+  k_agg: 1.5e-7                # Агрегация GFP в тельца включения
+  k_stress: 0.08               # Отклик сенсора стресса на агрегаты
+  deg_mrna: 12.0               # Распад мРНК (1/ч)
+  deg_stress: 2.0              # Распад стресс-репортёра (1/ч)
+
+reactions:
+  - id: R1_synth_T7
+    reactants: {}
+    products: { T7_RNAP: 1 }
+    rate: "k_t7_ind * phi_tx * phi_tl"
+
+  - id: R2_tx_mRNA
+    reactants: {}
+    products: { mRNA_G: 1 }
+    rate: "k_tx_gfp * T7_RNAP * phi_tx"
+
+  - id: R3_tl_GFP
+    reactants: {}
+    products: { GFP_sol: 1 }
+    rate: "k_tl_gfp * mRNA_G * phi_tl"
+
+  - id: R4_aggregation
+    reactants: { GFP_sol: 2 }
+    products: { GFP_ib: 1 }
+    rate: "k_agg * (GFP_sol ** 2.9)"
+
+  - id: R5_stress_response
+    reactants: {}
+    products: { Stress: 1 }
+    rate: "k_stress * GFP_ib * phi_tx * phi_tl"
+
+  - id: R6_deg_mRNA
+    reactants: { mRNA_G: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_G"
+
+  - id: R7_dilute_T7
+    reactants: { T7_RNAP: 1 }
+    products: {}
+    rate: "mu * T7_RNAP"
+
+  - id: R8_dilute_GFP
+    reactants: { GFP_sol: 1 }
+    products: {}
+    rate: "mu * GFP_sol"
+
+  - id: R9_deg_Stress
+    reactants: { Stress: 1 }
+    products: {}
+    rate: "(deg_stress + mu) * Stress"
+
+interface:
+  sensors: ["Stress", "GFP_sol"]
+  actuators:
+    - reaction: R2_tx_mRNA
+      mode: repress
+    - target_species: mRNA_G
+      mode: srna_degrade
+  library:
+    allow_srna: true
+    allow_proteins: true
+    max_nodes: 3
+    max_edges: 5
+    hill_n_bounds: [1.2, 3.8]
+    ctrl_param_uncertainty: 0.15
+
+objective:
+  t_horizon_min: 720.0
+
+  targets:
+    - name: "Soluble_GFP_Profile"
+      observable: "GFP_sol"
+      weight: 1.0
+      reference:
+        type: formula
+        expr: "12000.0 * (1.0 - exp(-t / 90.0))"
+
+    - name: "Soluble_Fraction"
+      observable: "GFP_sol / (GFP_sol + GFP_ib + 1.0)"
+      weight: 0.8
+      reference:
+        type: formula
+        expr: "0.90"
+
+  safety_ceilings:
+    GFP_ib: 1500.0
+    Stress: 120.0
+  min_free_ribosomes: 0.55
