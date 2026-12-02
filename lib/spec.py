@@ -3,8 +3,8 @@ TRISMEGISTUS — Module 1: ProblemSpec Parser & Structural Auditor.
 
 Handles YAML loading, AST-safe formula compilation (for reaction rates,
 observables, analytical references, and logical gates), CSV reference
-interpolation, stoichiometry construction, and Lin's structural
-controllability check.
+interpolation, strict input/output port constraints, optional sRNA gating,
+stoichiometry construction, and Lin's structural controllability check.
 """
 
 from __future__ import annotations
@@ -56,7 +56,6 @@ ALLOWED_AST_NODES = (
     ast.Name,
     ast.Constant,
     ast.Load,
-    # Operators
     ast.Add,
     ast.Sub,
     ast.Mult,
@@ -130,7 +129,6 @@ class SafeFormula:
         namespace.update(SAFE_FUNCTIONS)
         namespace.update(env)
         result = eval(self._code, namespace, {})
-        # Convert boolean masks (from logical gates like (IPTG > 0.5) & (aTc < 0.2)) to float
         if isinstance(result, (bool, np.bool_)):
             return float(result)
         if isinstance(result, np.ndarray) and result.dtype == np.bool_:
@@ -173,12 +171,14 @@ class ActuatorSpec:
     mode: str  # 'repress' | 'activate' | 'srna_degrade'
     reaction: Optional[str] = None
     target_species: Optional[str] = None
+    enabled: bool = True
 
 
 @dataclass
 class LibrarySpec:
     allow_srna: bool = True
     allow_proteins: bool = True
+    direct_sensor_actuation: bool = False
     max_nodes: int = 3
     max_edges: int = 5
     hill_n_bounds: Tuple[float, float] = (1.2, 3.8)
@@ -190,6 +190,7 @@ class InterfaceSpec:
     sensors: List[str]
     actuators: List[ActuatorSpec]
     library: LibrarySpec
+    forbidden_sensors: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -238,6 +239,17 @@ class ProblemSpec:
     def species_index(self) -> Dict[str, int]:
         return {s.name: idx for idx, s in enumerate(self.species)}
 
+    def active_actuators(self) -> List[ActuatorSpec]:
+        """Returns actuators that are enabled and permitted by library settings (e.g. allow_srna)."""
+        active: List[ActuatorSpec] = []
+        for act in self.interface.actuators:
+            if not act.enabled:
+                continue
+            if act.mode == "srna_degrade" and not self.interface.library.allow_srna:
+                continue
+            active.append(act)
+        return active
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
@@ -257,6 +269,7 @@ class ProblemSpec:
             sensors=list(data["interface"]["sensors"]),
             actuators=actuators,
             library=library,
+            forbidden_sensors=list(data["interface"].get("forbidden_sensors", [])),
         )
         targets: List[TargetSpec] = []
         for t_raw in data["objective"]["targets"]:
@@ -310,7 +323,6 @@ def _load_csv_reference(csv_path: Path, t_horizon: float) -> Tuple[List[float], 
         header = next(reader, None)
         if header is None:
             raise SpecValidationError(f"Reference CSV table is empty: {csv_path}")
-        # Support optional header row
         try:
             t_vals.append(float(header[0]))
             y_vals.append(float(header[1]))
@@ -338,15 +350,12 @@ def _load_csv_reference(csv_path: Path, t_horizon: float) -> Tuple[List[float], 
 
 def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
     """
-    Verifies Lin's structural graph reachability:
-    1. Every target observable species and safety-ceiling species must be reachable
-       from at least one controller actuator via mechanistic reaction edges.
-    2. At least one sensor must be coupled to the actuated subnetwork.
+    Verifies Lin's structural graph reachability using ONLY active actuators
+    permitted by port constraints and library settings (e.g. allow_srna).
     """
     sp_set = set(spec.species_names)
     adj: Dict[str, Set[str]] = {s: set() for s in sp_set}
 
-    # Build species-to-species influence graph from reactions
     for rxn in spec.reactions:
         affected_species = set(rxn.reactants.keys()) | set(rxn.products.keys())
         modifiers = set(rxn.reactants.keys()) | (set(rxn.rate_vars) & sp_set)
@@ -354,10 +363,15 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
             for dst in affected_species:
                 adj[src].add(dst)
 
-    # Identify directly actuated species
+    active_acts = spec.active_actuators()
+    if not active_acts:
+        raise SpecValidationError(
+            "No active actuators remain after applying enabled flags and library.allow_srna constraints."
+        )
+
     rxn_map = {r.id: r for r in spec.reactions}
     actuated_roots: Set[str] = set()
-    for act in spec.interface.actuators:
+    for act in active_acts:
         if act.mode in ("repress", "activate"):
             if not act.reaction or act.reaction not in rxn_map:
                 raise SpecValidationError(f"Actuator references unknown reaction '{act.reaction}'.")
@@ -371,7 +385,6 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
         else:
             raise SpecValidationError(f"Unsupported actuator mode '{act.mode}'.")
 
-    # BFS from actuated roots
     reachable: Set[str] = set(actuated_roots)
     queue: deque[str] = deque(actuated_roots)
     while queue:
@@ -381,7 +394,6 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
                 reachable.add(nxt)
                 queue.append(nxt)
 
-    # Check all target observables & safety ceilings
     required_targets: Set[str] = set(spec.objective.safety_ceilings.keys())
     for tgt in spec.objective.targets:
         required_targets.update(set(tgt.observable_vars) & sp_set)
@@ -390,15 +402,19 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
     if unreachable:
         raise SpecValidationError(
             f"Structural controllability audit FAILED: target variable(s) {unreachable} "
-            f"cannot be reached from actuators {sorted(actuated_roots)}."
+            f"cannot be reached from active actuators {sorted(actuated_roots)}."
         )
 
-    # Check sensor connectivity (either downstream of actuators or upstream of actuated reactions)
     sensor_set = set(spec.interface.sensors)
     sensors_downstream = sorted(sensor_set & reachable)
 
     return {
         "lin_controllable": True,
+        "allowed_sensors": list(spec.interface.sensors),
+        "forbidden_sensors": list(spec.interface.forbidden_sensors),
+        "active_actuators": [
+            f"{a.mode}:{a.reaction or a.target_species}" for a in active_acts
+        ],
         "actuated_species": sorted(actuated_roots),
         "reachable_species": sorted(reachable),
         "sensors_in_closed_loop": sensors_downstream,
@@ -454,7 +470,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         builtin_vars.update({"x", "y"})
     allowed_symbols = seen_species | set(parameters.keys()) | builtin_vars
 
-    # 4. Reactions & Stoichiometry Matrix (n_species x n_reactions)
+    # 4. Reactions & Stoichiometry Matrix
     reactions: List[ReactionSpec] = []
     seen_rxns: Set[str] = set()
     sp_idx = {s.name: i for i, s in enumerate(species)}
@@ -493,20 +509,30 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
     if not reactions:
         raise SpecValidationError("At least one reaction must be defined.")
 
-    # Transpose to n_species x n_reactions
     stoich_matrix = [
         [stoich_cols[r_i][s_i] for r_i in range(len(reactions))]
         for s_i in range(len(species))
     ]
 
-    # 5. Interface
+    # 5. Interface & Port Restrictions
     iface_raw = raw.get("interface", {})
     sensors = [str(s) for s in iface_raw.get("sensors", [])]
+    forbidden_sensors = [str(s) for s in iface_raw.get("forbidden_sensors", [])]
+
     if not sensors:
         raise SpecValidationError("At least one sensor must be specified in interface.sensors.")
     for s in sensors:
         if s not in seen_species:
             raise SpecValidationError(f"Sensor '{s}' is not in species list.")
+    for fs in forbidden_sensors:
+        if fs not in seen_species:
+            raise SpecValidationError(f"Forbidden sensor '{fs}' is not in species list.")
+
+    overlap = set(sensors) & set(forbidden_sensors)
+    if overlap:
+        raise SpecValidationError(
+            f"Port conflict: species {sorted(overlap)} appear in both sensors and forbidden_sensors."
+        )
 
     actuators: List[ActuatorSpec] = []
     for a_raw in iface_raw.get("actuators", []):
@@ -515,6 +541,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
                 mode=str(a_raw["mode"]),
                 reaction=a_raw.get("reaction"),
                 target_species=a_raw.get("target_species"),
+                enabled=bool(a_raw.get("enabled", True)),
             )
         )
     if not actuators:
@@ -525,15 +552,25 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
     library = LibrarySpec(
         allow_srna=bool(lib_raw.get("allow_srna", True)),
         allow_proteins=bool(lib_raw.get("allow_proteins", True)),
+        direct_sensor_actuation=bool(lib_raw.get("direct_sensor_actuation", False)),
         max_nodes=int(lib_raw.get("max_nodes", 3)),
         max_edges=int(lib_raw.get("max_edges", 5)),
         hill_n_bounds=(float(n_bounds[0]), float(n_bounds[1])),
         ctrl_param_uncertainty=float(lib_raw.get("ctrl_param_uncertainty", 0.15)),
     )
-    if not (library.allow_srna or library.allow_proteins):
-        raise SpecValidationError("At least one controller node family (allow_srna or allow_proteins) must be enabled.")
 
-    interface = InterfaceSpec(sensors=sensors, actuators=actuators, library=library)
+    if not library.allow_srna and not library.allow_proteins and not library.direct_sensor_actuation:
+        raise SpecValidationError(
+            "Invalid library configuration: if both allow_srna and allow_proteins are false, "
+            "direct_sensor_actuation must be true."
+        )
+
+    interface = InterfaceSpec(
+        sensors=sensors,
+        actuators=actuators,
+        library=library,
+        forbidden_sensors=forbidden_sensors,
+    )
 
     # 6. Objective
     obj_raw = raw.get("objective", {})
@@ -552,7 +589,6 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         if weight <= 0.0:
             raise SpecValidationError(f"Target '{t_name}' weight must be > 0.")
 
-        # Effective physical inertia timescale = max tau_min among species in observable
         obs_taus = [tau_lookup[v] for v in obs_formula.variables if v in tau_lookup]
         eff_tau = max(obs_taus) if obs_taus else 15.0
 

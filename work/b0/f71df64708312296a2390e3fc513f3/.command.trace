@@ -1,0 +1,17 @@
+nextflow.trace/v2
+realtime=890081
+%cpu=1004
+cpu_model=11th Gen Intel(R) Core(TM) i7-1185G7 @ 3.00GHz
+rchar=13826488
+wchar=13372
+syscr=1529
+syscw=16
+read_bytes=0
+write_bytes=16384
+%mem=3
+vmem=343452
+rss=102344
+peak_vmem=343452
+peak_rss=102344
+vol_ctxt=11
+inv_ctxt=29897

@@ -16,7 +16,7 @@ process VALIDATE_AND_OPENLOOP {
     validate_spec.py \\
         --config ${spec_file} \\
         --n-cells ${params.openloop_cells} \\
-        --grid-points ${params.eval_grid_points} \\
+        --grid-points ${params.grid_points} \\
         --out-spec validated_spec.json \\
         --out-baseline openloop_baseline.json
     """
@@ -39,6 +39,7 @@ process ORACLE_AND_NOISE_FLOOR {
         --spec ${spec} \\
         --baseline ${baseline} \\
         --n-cells ${params.oracle_cells} \\
+        --n-knots ${params.oracle_knots} \\
         --out-oracle oracle_profile.json \\
         --out-corridors calibrated_corridors.json
     """
@@ -65,6 +66,8 @@ process EVOLVE_ISLAND {
         --sa-steps ${params.sa_steps} \\
         --k-scout ${params.k_scout} \\
         --k-audit ${params.k_audit} \\
+        --plant-uncertainty ${params.plant_uncertainty} \\
+        --ctrl-uncertainty ${params.ctrl_uncertainty} \\
         --out candidates_${branch}_island_${island_id}.json
     """
 }
@@ -75,6 +78,7 @@ process PARETO_PART_AUDIT {
 
     input:
     path spec
+    path baseline
     path oracle
     path corridors
     path parts_lib
@@ -83,6 +87,7 @@ process PARETO_PART_AUDIT {
     output:
     path "pareto_front_circuits.json"
     path "pareto_tradeoff_report.md"
+    path "figures/*.png"
 
     script:
     """
@@ -92,9 +97,20 @@ process PARETO_PART_AUDIT {
         --corridors ${corridors} \\
         --parts ${parts_lib} \\
         --candidates ${all_candidates} \\
-        --n-final-cells ${params.final_audit_cells} \\
+        --n-final-cells ${params.n_final_cells} \\
+        --plant-uncertainty ${params.plant_uncertainty} \\
+        --ctrl-uncertainty ${params.ctrl_uncertainty} \\
         --out-json pareto_front_circuits.json \\
         --out-report pareto_tradeoff_report.md
+
+    plot_results.py \\
+        --spec ${spec} \\
+        --baseline ${baseline} \\
+        --oracle ${oracle} \\
+        --corridors ${corridors} \\
+        --pareto pareto_front_circuits.json \\
+        --n-cells ${params.n_final_cells} \\
+        --outdir figures
     """
 }
 
@@ -120,6 +136,7 @@ workflow {
 
     PARETO_PART_AUDIT(
         spec_ready,
+        VALIDATE_AND_OPENLOOP.out.baseline,
         oracle_ready,
         corridors_ready,
         parts_ch,

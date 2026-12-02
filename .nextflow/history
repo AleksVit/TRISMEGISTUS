@@ -1,0 +1,1 @@
+2026-12-02 00:13:09	38m 8s	golden_leavitt	OK	d8a902116d45f85aa9374649945b57a1	3ab66924-0068-4e88-a030-4549ace0aaa2	nextflow run main.nf -profile test

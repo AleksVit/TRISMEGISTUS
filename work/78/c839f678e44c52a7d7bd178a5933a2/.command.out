@@ -1,0 +1,10 @@
+=== TRISMEGISTUS Stage 4 Pareto Audit Done | 14 unique DNA constructs -> 5 Pareto-optimal ===
+  Rank #1 [branch_a_low_burden] (1 sRNA + 0 protein, 3 edges) | Risk=50.861, Phi_TL=0.526, SafetyViol=4.3%
+  Rank #2 [branch_b_strict_noise] (2 sRNA + 0 protein, 4 edges) | Risk=51.405, Phi_TL=0.552, SafetyViol=0.4%
+  Rank #3 [branch_a_low_burden] (2 sRNA + 0 protein, 4 edges) | Risk=51.508, Phi_TL=0.542, SafetyViol=0.4%
+  Rank #4 [branch_b_strict_noise] (1 sRNA + 1 protein, 3 edges) | Risk=51.729, Phi_TL=0.556, SafetyViol=1.1%
+  Rank #5 [branch_a_low_burden] (1 sRNA + 0 protein, 2 edges) | Risk=51.977, Phi_TL=0.556, SafetyViol=1.9%
+Saved publication figures to figures:
+  - fig1_closed_loop_dynamics.png
+  - fig2_pareto_tradeoffs.png
+  - fig3_circuit_architecture.png

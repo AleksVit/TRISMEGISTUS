@@ -180,17 +180,20 @@
       {
         "mode": "repress",
         "reaction": "R2_tx_mRNA",
-        "target_species": null
+        "target_species": null,
+        "enabled": true
       },
       {
         "mode": "srna_degrade",
         "reaction": null,
-        "target_species": "mRNA_G"
+        "target_species": "mRNA_G",
+        "enabled": true
       }
     ],
     "library": {
       "allow_srna": true,
       "allow_proteins": true,
+      "direct_sensor_actuation": false,
       "max_nodes": 3,
       "max_edges": 5,
       "hill_n_bounds": [
@@ -198,7 +201,10 @@
         3.8
       ],
       "ctrl_param_uncertainty": 0.15
-    }
+    },
+    "forbidden_sensors": [
+      "GFP_ib"
+    ]
   },
   "objective": {
     "t_horizon_min": 720.0,
@@ -302,6 +308,17 @@
   ],
   "audit_report": {
     "lin_controllable": true,
+    "allowed_sensors": [
+      "Stress",
+      "GFP_sol"
+    ],
+    "forbidden_sensors": [
+      "GFP_ib"
+    ],
+    "active_actuators": [
+      "repress:R2_tx_mRNA",
+      "srna_degrade:mRNA_G"
+    ],
     "actuated_species": [
       "mRNA_G"
     ],

@@ -4,7 +4,10 @@ TRISMEGISTUS — Module 3: Biophysical ODE & Stochastic RSSA Simulation Engine.
 Provides:
 - Two-channel host resource bus (Phi_TX, Phi_TL) and growth coupling mu(Phi_TL).
 - Physical inertia relaxation filter for target trajectories and logic gates.
-- Fast AST-compiled reaction propensities (converting 1/h rates to 1/min).
+- Unified actuator interface u(t) in [0, 1]^M supporting:
+    * 'repress'      : multiplies reaction rate by (1 - u_a)
+    * 'activate'     : multiplies reaction rate by (1 + 4 * u_a)
+    * 'srna_degrade' : adds discrete sRNA-mediated degradation channel k_max * u_a * X_target
 - Deterministic ODE solver (LSODA) and exact Rejection-based SSA (RSSA) ensemble runner.
 """
 
@@ -52,7 +55,6 @@ def smooth_reference_trajectory(
     Applies a first-order physical inertia filter:
         tau * dy_ref/dt + y_ref = y_ideal
     using an exact exponential integrator on t_grid_min.
-    Turns instant step functions (e.g. logic gates) into biophysically realizable trajectories.
     """
     y_ref = np.empty_like(y_ideal, dtype=np.float64)
     y_ref[0] = y_ideal[0]
@@ -191,20 +193,22 @@ class SimulationTrajectorySet:
 class PlantSimulator:
     """
     Universal host-aware simulator for both deterministic ODEs and exact RSSA.
-    All YAML rates (1/h) are internally scaled to 1/min to match t_horizon_min.
+    Supports open-loop execution as well as closed-loop / Oracle actuator profiles u(t).
     """
+
+    ACTIVATE_GAIN = 4.0  # Max fold-increase = 1 + 4.0 = 5x at u = 1.0
 
     def __init__(self, spec: ProblemSpec):
         self.spec = spec
         self.n_species = len(spec.species)
-        self.n_reactions = len(spec.reactions)
+        self.n_plant_rxns = len(spec.reactions)
         self.sp_idx = spec.species_index()
+        self.rxn_idx = {r.id: idx for idx, r in enumerate(spec.reactions)}
 
         self.x0 = np.array([s.x0 for s in spec.species], dtype=np.float64)
         self.w_tx = np.array([s.w_tx for s in spec.species], dtype=np.float64)
         self.w_tl = np.array([s.w_tl for s in spec.species], dtype=np.float64)
         self.mu_max_per_h = float(spec.host.mu_max)
-        self.stoich = np.array(spec.stoich_matrix, dtype=np.float64)  # (n_species, n_reactions)
 
         param_keys = set(spec.parameters.keys())
         self.rate_fns = [
@@ -215,13 +219,55 @@ class PlantSimulator:
             sorted([self.sp_idx[v] for v in rxn.rate_vars if v in self.sp_idx])
             for rxn in spec.reactions
         ]
+        
+        # Build actuator bindings ONLY from active actuators permitted by spec
+        active_acts = spec.active_actuators()
+        self.n_actuators = len(active_acts)
+        self.rxn_actuators: List[Tuple[int, str, int]] = []    # (act_idx, mode, rxn_idx)
+        self.srna_actuators: List[Tuple[int, int, float]] = []  # (act_idx, sp_idx, k_max_per_min)
+
+        extra_stoich_cols: List[List[float]] = []
+        for act_idx, act in enumerate(active_acts):
+            if act.mode in ("repress", "activate"):
+                r_i = self.rxn_idx[act.reaction]  # type: ignore[index]
+                self.rxn_actuators.append((act_idx, act.mode, r_i))
+
+            elif act.mode == "srna_degrade":
+                s_i = self.sp_idx[act.target_species]  # type: ignore[index]
+                tau_s = max(float(spec.species[s_i].tau_min), 0.5)
+                k_max_per_min = 10.0 / tau_s
+                self.srna_actuators.append((act_idx, s_i, k_max_per_min))
+                col = [0.0] * self.n_species
+                col[s_i] = -1.0
+                extra_stoich_cols.append(col)
+
+        base_stoich = np.array(spec.stoich_matrix, dtype=np.float64)
+        if extra_stoich_cols:
+            extra_mat = np.array(extra_stoich_cols, dtype=np.float64).T
+            self.stoich = np.hstack([base_stoich, extra_mat])
+        else:
+            self.stoich = base_stoich
+
+        self.total_rxns = self.n_plant_rxns + len(self.srna_actuators)
+
+    def _interp_u(self, t_min: float, t_grid_min: np.ndarray, u_profile: np.ndarray) -> np.ndarray:
+        """Linearly interpolates actuator vector u(t) of shape (n_actuators,) at time t_min."""
+        if t_min <= t_grid_min[0]:
+            return u_profile[0]
+        if t_min >= t_grid_min[-1]:
+            return u_profile[-1]
+        idx = int(np.searchsorted(t_grid_min, t_min, side="right")) - 1
+        idx = max(0, min(idx, len(t_grid_min) - 2))
+        t0, t1 = float(t_grid_min[idx]), float(t_grid_min[idx + 1])
+        alpha = (t_min - t0) / max(t1 - t0, 1e-12)
+        return (1.0 - alpha) * u_profile[idx] + alpha * u_profile[idx + 1]
 
     def _eval_propensities_per_min(
         self,
         x: np.ndarray,
         t_min: float,
         params: Dict[str, float],
-        u_mod: Optional[np.ndarray] = None,
+        u_vec: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, float, float, float]:
         x_pos = np.maximum(x, 0.0)
         load_tx = float(np.dot(self.w_tx, x_pos))
@@ -230,20 +276,61 @@ class PlantSimulator:
         phi_tl = 1.0 / (1.0 + load_tl)
         mu_per_h = self.mu_max_per_h * phi_tl
 
-        props = np.empty(self.n_reactions, dtype=np.float64)
+        props = np.zeros(self.total_rxns, dtype=np.float64)
         for j, fn in enumerate(self.rate_fns):
             val_per_h = float(fn(x_pos, t_min, params, phi_tx, phi_tl, mu_per_h))
             props[j] = max(val_per_h, 0.0) / 60.0
 
-        if u_mod is not None:
-            props *= u_mod
+        if u_vec is not None:
+            for act_idx, mode, r_i in self.rxn_actuators:
+                u_val = float(np.clip(u_vec[act_idx], 0.0, 1.0))
+                if mode == "repress":
+                    props[r_i] *= max(0.0, 1.0 - u_val)
+                elif mode == "activate":
+                    props[r_i] *= 1.0 + self.ACTIVATE_GAIN * u_val
+
+            for m_idx, (act_idx, s_i, k_max_min) in enumerate(self.srna_actuators):
+                u_val = float(np.clip(u_vec[act_idx], 0.0, 1.0))
+                props[self.n_plant_rxns + m_idx] = k_max_min * u_val * x_pos[s_i]
+
         return props, phi_tx, phi_tl, mu_per_h
+
+    def _eval_single_propensity_per_min(
+        self,
+        rxn_j: int,
+        x: np.ndarray,
+        t_min: float,
+        params: Dict[str, float],
+        u_vec: Optional[np.ndarray],
+        phi_tx: float,
+        phi_tl: float,
+        mu_per_h: float,
+    ) -> float:
+        if rxn_j < self.n_plant_rxns:
+            val_per_h = float(self.rate_fns[rxn_j](x, t_min, params, phi_tx, phi_tl, mu_per_h))
+            prop = max(val_per_h, 0.0) / 60.0
+            if u_vec is not None:
+                for act_idx, mode, r_i in self.rxn_actuators:
+                    if r_i == rxn_j:
+                        u_val = float(np.clip(u_vec[act_idx], 0.0, 1.0))
+                        if mode == "repress":
+                            prop *= max(0.0, 1.0 - u_val)
+                        elif mode == "activate":
+                            prop *= 1.0 + self.ACTIVATE_GAIN * u_val
+            return prop
+        else:
+            m_idx = rxn_j - self.n_plant_rxns
+            act_idx, s_i, k_max_min = self.srna_actuators[m_idx]
+            if u_vec is None:
+                return 0.0
+            u_val = float(np.clip(u_vec[act_idx], 0.0, 1.0))
+            return k_max_min * u_val * max(float(x[s_i]), 0.0)
 
     def simulate_ode(
         self,
         t_grid_min: np.ndarray,
         param_overrides: Optional[Dict[str, float]] = None,
-        u_func: Optional[Callable[[float, np.ndarray], np.ndarray]] = None,
+        u_profile: Optional[np.ndarray] = None,
     ) -> SimulationTrajectorySet:
         params = dict(self.spec.parameters)
         if param_overrides:
@@ -251,10 +338,9 @@ class PlantSimulator:
 
         def rhs(t: float, x: np.ndarray) -> np.ndarray:
             x_clean = np.maximum(x, 0.0)
-            u_mod = u_func(t, x_clean) if u_func is not None else None
-            props, _, _, _ = self._eval_propensities_per_min(x_clean, t, params, u_mod=u_mod)
+            u_vec = self._interp_u(t, t_grid_min, u_profile) if u_profile is not None else None
+            props, _, _, _ = self._eval_propensities_per_min(x_clean, t, params, u_vec=u_vec)
             dx = self.stoich @ props
-            # Prevent negative drift when a species hits zero
             dx = np.where((x <= 0.0) & (dx < 0.0), 0.0, dx)
             return dx
 
@@ -270,7 +356,7 @@ class PlantSimulator:
         if not sol.success:
             raise RuntimeError(f"ODE solver failed: {sol.message}")
 
-        traj = np.maximum(sol.y.T, 0.0)  # (n_grid, n_species)
+        traj = np.maximum(sol.y.T, 0.0)
         n_grid = len(t_grid_min)
         phi_tx_arr = np.empty(n_grid, dtype=np.float64)
         phi_tl_arr = np.empty(n_grid, dtype=np.float64)
@@ -299,11 +385,10 @@ class PlantSimulator:
         x_high: np.ndarray,
         t_min: float,
         params: Dict[str, float],
+        u_upper: Optional[np.ndarray] = None,
     ) -> np.ndarray:
         """
-        Computes upper propensity bounds a_bar_j over the fluctuation box [x_low, x_high].
-        Since phi_tx and phi_tl are maximized at x_low, we bound resource bus at x_low
-        and evaluate active species combinations in each reaction.
+        Computes upper propensity bounds a_bar_j over fluctuation box [x_low, x_high].
         """
         load_tx_min = float(np.dot(self.w_tx, x_low))
         load_tl_min = float(np.dot(self.w_tl, x_low))
@@ -311,7 +396,7 @@ class PlantSimulator:
         phi_tl_max = 1.0 / (1.0 + load_tl_min)
         mu_max_box = self.mu_max_per_h * phi_tl_max
 
-        a_bar = np.zeros(self.n_reactions, dtype=np.float64)
+        a_bar = np.zeros(self.total_rxns, dtype=np.float64)
         x_work = x_high.copy()
 
         for j, fn in enumerate(self.rate_fns):
@@ -320,7 +405,6 @@ class PlantSimulator:
                 val = float(fn(x_high, t_min, params, phi_tx_max, phi_tl_max, mu_max_box))
                 a_bar[j] = max(val, 0.0) / 60.0
             elif len(deps) <= 3:
-                # Exact corner enumeration over the <= 3 species entering reaction j
                 best = 0.0
                 n_corners = 1 << len(deps)
                 for mask in range(n_corners):
@@ -336,6 +420,15 @@ class PlantSimulator:
                 val = float(fn(x_high, t_min, params, phi_tx_max, phi_tl_max, mu_max_box))
                 a_bar[j] = 1.25 * max(val, 0.0) / 60.0
 
+        if u_upper is not None:
+            for act_idx, mode, r_i in self.rxn_actuators:
+                if mode == "activate":
+                    a_bar[r_i] *= 1.0 + self.ACTIVATE_GAIN * float(np.clip(u_upper[act_idx], 0.0, 1.0))
+
+            for m_idx, (act_idx, s_i, k_max_min) in enumerate(self.srna_actuators):
+                u_hi = float(np.clip(u_upper[act_idx], 0.0, 1.0))
+                a_bar[self.n_plant_rxns + m_idx] = k_max_min * u_hi * x_high[s_i]
+
         return a_bar
 
     def simulate_rssa_single(
@@ -343,6 +436,7 @@ class PlantSimulator:
         t_grid_min: np.ndarray,
         rng: np.random.Generator,
         params: Dict[str, float],
+        u_profile: Optional[np.ndarray] = None,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Runs a single exact RSSA cell trajectory across t_grid_min."""
         n_grid = len(t_grid_min)
@@ -355,8 +449,8 @@ class PlantSimulator:
         t = float(t_grid_min[0])
         t_end = float(t_grid_min[-1])
         stoich_int = np.round(self.stoich).astype(np.float64)
+        u_upper = np.max(u_profile, axis=0) if u_profile is not None else None
 
-        # Record initial grid point
         traj[0] = x
         p_tx, p_tl, mu_min = compute_host_bus(x, self.w_tx, self.w_tl, self.mu_max_per_h / 60.0)
         phi_tx_arr[0] = p_tx
@@ -367,19 +461,18 @@ class PlantSimulator:
         need_bounds = True
         x_low = np.zeros(self.n_species, dtype=np.float64)
         x_high = np.zeros(self.n_species, dtype=np.float64)
-        a_bar = np.zeros(self.n_reactions, dtype=np.float64)
+        a_bar = np.zeros(self.total_rxns, dtype=np.float64)
         a0_bar = 0.0
 
         while t < t_end and next_grid_idx < n_grid:
             if need_bounds:
                 x_low = np.maximum(0.0, np.floor(0.85 * x) - 2.0)
                 x_high = np.ceil(1.15 * x) + 3.0
-                a_bar = self._compute_rssa_upper_bounds(x_low, x_high, t, params)
+                a_bar = self._compute_rssa_upper_bounds(x_low, x_high, t, params, u_upper=u_upper)
                 a0_bar = float(np.sum(a_bar))
                 need_bounds = False
 
             if a0_bar <= 1e-15:
-                # System completely quiescent until t_end
                 while next_grid_idx < n_grid:
                     traj[next_grid_idx] = x
                     phi_tx_arr[next_grid_idx] = p_tx
@@ -388,12 +481,10 @@ class PlantSimulator:
                     next_grid_idx += 1
                 break
 
-            # Draw candidate waiting time from upper bound total propensity
             r1 = max(float(rng.random()), 1e-16)
             tau = -np.log(r1) / a0_bar
             t_next = t + tau
 
-            # Record all grid points crossed before next reaction event
             while next_grid_idx < n_grid and t_grid_min[next_grid_idx] <= t_next:
                 traj[next_grid_idx] = x
                 p_tx, p_tl, mu_min = compute_host_bus(x, self.w_tx, self.w_tl, self.mu_max_per_h / 60.0)
@@ -406,31 +497,27 @@ class PlantSimulator:
             if t >= t_end or next_grid_idx >= n_grid:
                 break
 
-            # Select candidate reaction j proportional to a_bar
             r2 = float(rng.random()) * a0_bar
             cum = 0.0
-            cand_j = self.n_reactions - 1
-            for j in range(self.n_reactions):
+            cand_j = self.total_rxns - 1
+            for j in range(self.total_rxns):
                 cum += a_bar[j]
                 if cum >= r2:
                     cand_j = j
                     break
 
-            # Evaluate exact propensity only for candidate reaction cand_j
             p_tx, p_tl, mu_min = compute_host_bus(x, self.w_tx, self.w_tl, self.mu_max_per_h / 60.0)
-            exact_rate_h = float(
-                self.rate_fns[cand_j](x, t, params, p_tx, p_tl, mu_min * 60.0)
+            u_vec = self._interp_u(t, t_grid_min, u_profile) if u_profile is not None else None
+            a_exact = self._eval_single_propensity_per_min(
+                cand_j, x, t, params, u_vec, p_tx, p_tl, mu_min * 60.0
             )
-            a_exact = max(exact_rate_h, 0.0) / 60.0
 
-            # Guard against non-monotonic bound underestimation
             if a_exact > a_bar[cand_j]:
                 a_bar[cand_j] = 1.25 * a_exact
                 a0_bar = float(np.sum(a_bar))
 
             r3 = float(rng.random()) * a_bar[cand_j]
             if r3 <= a_exact:
-                # Accept reaction firing
                 x_candidate = x + stoich_int[:, cand_j]
                 if np.all(x_candidate >= 0.0):
                     x = x_candidate
@@ -445,6 +532,7 @@ class PlantSimulator:
         n_cells: int,
         seed: int = 42,
         param_uncertainty: float = 0.0,
+        u_profile: Optional[np.ndarray] = None,
     ) -> SimulationTrajectorySet:
         rng = np.random.default_rng(seed)
         n_grid = len(t_grid_min)
@@ -460,7 +548,9 @@ class PlantSimulator:
                     scale = rng.uniform(1.0 - param_uncertainty, 1.0 + param_uncertainty)
                     cell_params[k] = v * float(scale)
 
-            sp_c, ptx_c, ptl_c, mu_c = self.simulate_rssa_single(t_grid_min, rng, cell_params)
+            sp_c, ptx_c, ptl_c, mu_c = self.simulate_rssa_single(
+                t_grid_min, rng, cell_params, u_profile=u_profile
+            )
             all_species[c] = sp_c
             all_phi_tx[c] = ptx_c
             all_phi_tl[c] = ptl_c
@@ -494,11 +584,10 @@ def evaluate_ensemble_metrics(
     Computes target tracking errors, safety ceiling violations, ribosome floor violations,
     and per-species dynamic ranges across all cells and all time points.
     """
-    n_cells, n_grid, n_species = sim.species.shape
+    n_cells, n_grid, _ = sim.species.shape
     sp_idx = spec.species_index()
     allowed = set(spec.species_names) | set(spec.parameters.keys()) | {"t", "phi_tx", "phi_tl", "mu"}
 
-    # Build vectorized environment over shape (n_cells, n_grid)
     env: Dict[str, Any] = dict(spec.parameters)
     for name, idx in sp_idx.items():
         env[name] = sim.species[:, :, idx]
@@ -507,7 +596,6 @@ def evaluate_ensemble_metrics(
     env["phi_tl"] = sim.phi_tl
     env["mu"] = sim.mu_per_h
 
-    # 1. Target tracking diagnostics
     target_metrics: Dict[str, Any] = {}
     for tgt in spec.objective.targets:
         obs_formula = SafeFormula(tgt.observable, allowed, context_label=tgt.name)
@@ -529,7 +617,6 @@ def evaluate_ensemble_metrics(
             "ref_smoothed_traj": ref_curves[tgt.name]["smoothed"].tolist(),
         }
 
-    # 2. Safety ceilings across all time points
     ceiling_metrics: Dict[str, Any] = {}
     for sp_name, ceil_val in spec.objective.safety_ceilings.items():
         idx = sp_idx[sp_name]
@@ -544,7 +631,6 @@ def evaluate_ensemble_metrics(
             "mean_squared_excess": float(np.mean(excess ** 2)),
         }
 
-    # 3. Free ribosome floor check
     rib_floor = spec.objective.min_free_ribosomes
     rib_viol_mask = sim.phi_tl < rib_floor
     ribosome_metrics = {
@@ -554,7 +640,6 @@ def evaluate_ensemble_metrics(
         "time_fraction_violated": float(np.mean(rib_viol_mask)),
     }
 
-    # 4. Per-species dynamic scales & summary trajectories
     species_stats: Dict[str, Any] = {}
     for name, idx in sp_idx.items():
         vals = sim.species[:, :, idx]

@@ -1,0 +1,4 @@
+=== Island 1 [branch_a_low_burden] Done | ODE_ok=30/30, Scouts=28 ===
+  Best Robust Loss : 51.4532 (Mean=50.0970, CVaR_25=52.7375)
+  Host & Safety    : Phi_TL_mean=0.505 (rib_viol=62.2%), safety_viol=8.9%
+  Architecture     : 1 sRNA + 0 protein nodes, 2 edges

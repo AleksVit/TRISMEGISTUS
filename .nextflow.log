@@ -1,0 +1,128 @@
+дек.-02 00:13:08.232 [main] DEBUG nextflow.cli.Launcher - $> nextflow run main.nf -profile test
+дек.-02 00:13:08.314 [main] DEBUG nextflow.cli.CmdRun - N E X T F L O W  ~  version 26.10.7
+дек.-02 00:13:08.340 [main] DEBUG nextflow.plugin.PluginsFacade - Setting up plugin manager > mode=prod; embedded=false; plugins-dir=/home/vitalii/.nextflow/plugins; core-plugins: nf-agent-pi@0.6.0,nf-agent@0.2.0,nf-amazon@3.12.1,nf-azure@1.24.5,nf-cloudcache@0.6.2,nf-codecommit@0.6.1,nf-console@1.3.1,nf-google@1.29.1,nf-k8s@1.6.2,nf-seqera@0.26.3,nf-tower@1.32.2,nf-wave@1.22.7
+дек.-02 00:13:08.362 [main] INFO  o.pf4j.DefaultPluginStatusProvider - Enabled plugins: []
+дек.-02 00:13:08.363 [main] INFO  o.pf4j.DefaultPluginStatusProvider - Disabled plugins: []
+дек.-02 00:13:08.366 [main] INFO  org.pf4j.DefaultPluginManager - PF4J version 3.14.1 in 'deployment' mode
+дек.-02 00:13:08.384 [main] DEBUG nextflow.util.RetryConfig - Missing nextflow session - using default retry config
+дек.-02 00:13:08.464 [main] DEBUG nextflow.plugin.PluginUpdater - Using plugin repository: HttpPluginRepository [registry]; url=https://registry.nextflow.io/api
+дек.-02 00:13:08.469 [main] INFO  org.pf4j.AbstractPluginManager - No plugins
+дек.-02 00:13:08.491 [main] DEBUG nextflow.config.ConfigCmdAdapter - Found config local: /home/vitalii/study/code/iGEM/trismegistus/nextflow.config
+дек.-02 00:13:08.494 [main] DEBUG nextflow.config.ConfigCmdAdapter - Parsing config file: /home/vitalii/study/code/iGEM/trismegistus/nextflow.config
+дек.-02 00:13:08.497 [main] DEBUG nextflow.config.ConfigParserFactory - Using config parser v2
+дек.-02 00:13:08.504 [main] DEBUG nextflow.config.ConfigBuilder - Applying config profile: `test`
+дек.-02 00:13:08.896 [main] DEBUG nextflow.config.ConfigBuilder - Available config profiles: [test, standard, hpc, conda]
+дек.-02 00:13:08.914 [main] DEBUG nextflow.plugin.PluginsFacade - Plugins default=[]
+дек.-02 00:13:08.914 [main] DEBUG nextflow.plugin.PluginsFacade - Plugins resolved requirement=[]
+дек.-02 00:13:08.930 [main] DEBUG n.secret.LocalSecretsProvider - Secrets store: /home/vitalii/.nextflow/secrets/store.json
+дек.-02 00:13:08.934 [main] DEBUG nextflow.secret.SecretsLoader - Discovered secrets providers: [LocalSecretsProvider] - activable => LocalSecretsProvider
+дек.-02 00:13:08.963 [main] DEBUG nextflow.cli.CmdRun - Launching `main.nf` [golden_leavitt] - revision: d8a902116d
+дек.-02 00:13:09.078 [main] DEBUG nextflow.Session - Session UUID: 3ab66924-0068-4e88-a030-4549ace0aaa2
+дек.-02 00:13:09.078 [main] DEBUG nextflow.Session - Run name: golden_leavitt
+дек.-02 00:13:09.080 [main] DEBUG nextflow.Session - Executor pool size: 8
+дек.-02 00:13:09.091 [main] DEBUG nextflow.file.FilePorter - File porter settings maxRetries=3; maxTransfers=50; pollTimeout=null
+дек.-02 00:13:09.099 [main] DEBUG nextflow.util.ThreadPoolBuilder - Creating thread pool 'FileTransfer' minSize=10; maxSize=24; workQueue=LinkedBlockingQueue[-1]; allowCoreThreadTimeout=false
+дек.-02 00:13:09.120 [main] DEBUG nextflow.cli.CmdRun - 
+  Version: 26.10.7 build 15252
+  Created: 20-11-2026 17:50 UTC (18:50 CEST)
+  System: Linux 7.0.0-38-generic
+  Runtime: Groovy 4.0.33 on OpenJDK 64-Bit Server VM 25.0.4.1+1-b508.40
+  Encoding: UTF-8 (UTF-8)
+  Process: 882408@vitalii-PC [127.0.1.1]
+  CPUs: 8 - Mem: 31.1 GB (6.1 GB) - Swap: 2 GB (1.9 GB)
+дек.-02 00:13:09.137 [main] DEBUG nextflow.cache.CacheFactory - Using Nextflow cache factory: nextflow.cache.DefaultCacheFactory
+дек.-02 00:13:09.149 [main] DEBUG nextflow.util.CustomThreadPool - Creating default thread pool > poolSize: 9; maxThreads: 1000
+дек.-02 00:13:09.216 [main] DEBUG nextflow.Session - Work-dir: /home/vitalii/study/code/iGEM/trismegistus/work [ext2/ext3]
+дек.-02 00:13:09.252 [main] DEBUG nextflow.executor.ExecutorFactory - Extension executors providers=[K8sExecutor]
+дек.-02 00:13:09.262 [main] DEBUG nextflow.Session - Observer factory (v2): LinObserverFactory
+дек.-02 00:13:09.264 [main] DEBUG nextflow.Session - Observer factory (v2): DefaultObserverFactory
+дек.-02 00:13:09.296 [main] DEBUG nextflow.Session - Session start
+дек.-02 00:13:09.302 [main] DEBUG nextflow.trace.TraceFileObserver - Workflow started -- trace file: /home/vitalii/study/code/iGEM/trismegistus/results/pipeline_info/execution_trace.txt
+дек.-02 00:13:09.303 [main] DEBUG nextflow.script.ScriptLoaderFactory - Using script parser v2
+дек.-02 00:13:09.306 [main] DEBUG nextflow.Session - Using default localLib path: /home/vitalii/study/code/iGEM/trismegistus/lib
+дек.-02 00:13:09.786 [main] DEBUG nextflow.script.ScriptRunner - > Launching execution
+дек.-02 00:13:09.960 [main] DEBUG n.script.dsl.ProcessConfigBuilder - Config settings `withName:VALIDATE_AND_OPENLOOP` matches process VALIDATE_AND_OPENLOOP
+дек.-02 00:13:09.966 [main] DEBUG nextflow.executor.ExecutorFactory - << taskConfig executor: local
+дек.-02 00:13:09.966 [main] DEBUG nextflow.executor.ExecutorFactory - >> processorType: 'local'
+дек.-02 00:13:09.971 [main] DEBUG nextflow.executor.Executor - [warm up] executor > local
+дек.-02 00:13:09.976 [main] DEBUG n.processor.LocalPollingMonitor - Creating local task monitor for executor 'local' > cpus=8; memory=31.1 GB; capacity=8; pollInterval=100ms; dumpInterval=5m
+дек.-02 00:13:09.984 [main] DEBUG n.processor.TaskPollingMonitor - >>> barrier register (monitor: local)
+дек.-02 00:13:10.019 [main] DEBUG nextflow.processor.TaskProcessor - Creating process 'VALIDATE_AND_OPENLOOP': maxForks=0; fair=false; array=0
+дек.-02 00:13:10.071 [main] DEBUG n.script.dsl.ProcessConfigBuilder - Config settings `withName:ORACLE_AND_NOISE_FLOOR` matches process ORACLE_AND_NOISE_FLOOR
+дек.-02 00:13:10.073 [main] DEBUG nextflow.executor.ExecutorFactory - << taskConfig executor: local
+дек.-02 00:13:10.073 [main] DEBUG nextflow.executor.ExecutorFactory - >> processorType: 'local'
+дек.-02 00:13:10.074 [main] DEBUG nextflow.processor.TaskProcessor - Creating process 'ORACLE_AND_NOISE_FLOOR': maxForks=0; fair=false; array=0
+дек.-02 00:13:10.110 [main] DEBUG n.script.dsl.ProcessConfigBuilder - Config settings `withName:EVOLVE_ISLAND` matches process EVOLVE_ISLAND
+дек.-02 00:13:10.111 [main] DEBUG nextflow.executor.ExecutorFactory - << taskConfig executor: local
+дек.-02 00:13:10.112 [main] DEBUG nextflow.executor.ExecutorFactory - >> processorType: 'local'
+дек.-02 00:13:10.113 [main] DEBUG nextflow.processor.TaskProcessor - Creating process 'EVOLVE_ISLAND': maxForks=0; fair=false; array=0
+дек.-02 00:13:10.137 [main] DEBUG n.script.dsl.ProcessConfigBuilder - Config settings `withName:PARETO_PART_AUDIT` matches process PARETO_PART_AUDIT
+дек.-02 00:13:10.138 [main] DEBUG nextflow.executor.ExecutorFactory - << taskConfig executor: local
+дек.-02 00:13:10.138 [main] DEBUG nextflow.executor.ExecutorFactory - >> processorType: 'local'
+дек.-02 00:13:10.139 [main] DEBUG nextflow.processor.TaskProcessor - Creating process 'PARETO_PART_AUDIT': maxForks=0; fair=false; array=0
+дек.-02 00:13:10.143 [main] DEBUG nextflow.Session - Process names: EVOLVE_ISLAND, ORACLE_AND_NOISE_FLOOR, VALIDATE_AND_OPENLOOP, PARETO_PART_AUDIT
+дек.-02 00:13:10.145 [main] DEBUG nextflow.Session - Igniting dataflow network (8)
+дек.-02 00:13:10.151 [main] DEBUG nextflow.processor.TaskProcessor - Starting process > VALIDATE_AND_OPENLOOP
+дек.-02 00:13:10.151 [main] DEBUG nextflow.processor.TaskProcessor - Starting process > ORACLE_AND_NOISE_FLOOR
+дек.-02 00:13:10.152 [main] DEBUG nextflow.processor.TaskProcessor - Starting process > EVOLVE_ISLAND
+дек.-02 00:13:10.152 [main] DEBUG nextflow.processor.TaskProcessor - Starting process > PARETO_PART_AUDIT
+дек.-02 00:13:10.152 [main] DEBUG nextflow.script.ScriptRunner - Parsed script files:
+  Main: /home/vitalii/study/code/iGEM/trismegistus/main.nf
+дек.-02 00:13:10.152 [main] DEBUG nextflow.script.ScriptRunner - > Awaiting termination 
+дек.-02 00:13:10.152 [main] DEBUG nextflow.Session - Session await
+дек.-02 00:13:10.459 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:13:10.467 [Task submitter] INFO  nextflow.Session - [18/167568] Submitted process > VALIDATE_AND_OPENLOOP (t7_gfp)
+дек.-02 00:13:20.764 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 1; name: VALIDATE_AND_OPENLOOP (t7_gfp); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/18/167568ee795809eb0a1c2fb7476f3f]
+дек.-02 00:13:20.765 [Task monitor] DEBUG nextflow.util.ThreadPoolBuilder - Creating thread pool 'TaskFinalizer' minSize=10; maxSize=24; workQueue=LinkedBlockingQueue[-1]; allowCoreThreadTimeout=false
+дек.-02 00:13:20.786 [TaskFinalizer-1] DEBUG nextflow.util.ThreadPoolBuilder - Creating thread pool 'PublishDir' minSize=10; maxSize=24; workQueue=LinkedBlockingQueue[-1]; allowCoreThreadTimeout=false
+дек.-02 00:13:20.805 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:13:20.806 [Task submitter] INFO  nextflow.Session - [0b/b8561a] Submitted process > ORACLE_AND_NOISE_FLOOR (validated_spec)
+дек.-02 00:15:18.768 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 2; name: ORACLE_AND_NOISE_FLOOR (validated_spec); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/0b/b8561a2d1e2188ca75b411b49daff1]
+дек.-02 00:15:18.819 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:15:18.819 [Task submitter] INFO  nextflow.Session - [b0/f71df6] Submitted process > EVOLVE_ISLAND (branch_b_strict_noise_island_2)
+дек.-02 00:15:18.827 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:15:18.829 [Task submitter] INFO  nextflow.Session - [8e/a04f68] Submitted process > EVOLVE_ISLAND (branch_a_low_burden_island_2)
+дек.-02 00:15:18.842 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:15:18.843 [Task submitter] INFO  nextflow.Session - [6a/422f2c] Submitted process > EVOLVE_ISLAND (branch_a_low_burden_island_1)
+дек.-02 00:15:18.859 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:15:18.862 [Task submitter] INFO  nextflow.Session - [b8/fae91a] Submitted process > EVOLVE_ISLAND (branch_b_strict_noise_island_1)
+дек.-02 00:18:10.163 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 4 -- submitted tasks are shown below
+~> TaskHandler[id: 6; name: EVOLVE_ISLAND (branch_b_strict_noise_island_2); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b0/f71df64708312296a2390e3fc513f3]
+~> TaskHandler[id: 4; name: EVOLVE_ISLAND (branch_a_low_burden_island_2); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/8e/a04f688421cbaf20d15be220bc45a7]
+~> TaskHandler[id: 3; name: EVOLVE_ISLAND (branch_a_low_burden_island_1); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/6a/422f2c28e9e83eea4d1be353f3b2bd]
+~> TaskHandler[id: 5; name: EVOLVE_ISLAND (branch_b_strict_noise_island_1); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b8/fae91a8eb0b1318c0db9dbab30750e]
+дек.-02 00:23:10.200 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 4 -- submitted tasks are shown below
+~> TaskHandler[id: 6; name: EVOLVE_ISLAND (branch_b_strict_noise_island_2); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b0/f71df64708312296a2390e3fc513f3]
+~> TaskHandler[id: 4; name: EVOLVE_ISLAND (branch_a_low_burden_island_2); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/8e/a04f688421cbaf20d15be220bc45a7]
+~> TaskHandler[id: 3; name: EVOLVE_ISLAND (branch_a_low_burden_island_1); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/6a/422f2c28e9e83eea4d1be353f3b2bd]
+~> TaskHandler[id: 5; name: EVOLVE_ISLAND (branch_b_strict_noise_island_1); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b8/fae91a8eb0b1318c0db9dbab30750e]
+дек.-02 00:25:27.528 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 3; name: EVOLVE_ISLAND (branch_a_low_burden_island_1); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/6a/422f2c28e9e83eea4d1be353f3b2bd]
+дек.-02 00:27:21.911 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 4; name: EVOLVE_ISLAND (branch_a_low_burden_island_2); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/8e/a04f688421cbaf20d15be220bc45a7]
+дек.-02 00:28:10.270 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 2 -- submitted tasks are shown below
+~> TaskHandler[id: 6; name: EVOLVE_ISLAND (branch_b_strict_noise_island_2); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b0/f71df64708312296a2390e3fc513f3]
+~> TaskHandler[id: 5; name: EVOLVE_ISLAND (branch_b_strict_noise_island_1); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b8/fae91a8eb0b1318c0db9dbab30750e]
+дек.-02 00:30:08.938 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 6; name: EVOLVE_ISLAND (branch_b_strict_noise_island_2); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b0/f71df64708312296a2390e3fc513f3]
+дек.-02 00:31:06.336 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 5; name: EVOLVE_ISLAND (branch_b_strict_noise_island_1); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/b8/fae91a8eb0b1318c0db9dbab30750e]
+дек.-02 00:31:06.363 [Task submitter] DEBUG n.executor.local.LocalTaskHandler - Launch cmd line: /bin/bash -ue .command.run
+дек.-02 00:31:06.363 [Task submitter] INFO  nextflow.Session - [78/c839f6] Submitted process > PARETO_PART_AUDIT (pareto_final)
+дек.-02 00:33:10.369 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 1 -- submitted tasks are shown below
+~> TaskHandler[id: 7; name: PARETO_PART_AUDIT (pareto_final); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/78/c839f678e44c52a7d7bd178a5933a2]
+дек.-02 00:38:10.395 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 1 -- submitted tasks are shown below
+~> TaskHandler[id: 7; name: PARETO_PART_AUDIT (pareto_final); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/78/c839f678e44c52a7d7bd178a5933a2]
+дек.-02 00:43:10.409 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 1 -- submitted tasks are shown below
+~> TaskHandler[id: 7; name: PARETO_PART_AUDIT (pareto_final); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/78/c839f678e44c52a7d7bd178a5933a2]
+дек.-02 00:48:10.437 [Task monitor] DEBUG n.processor.TaskPollingMonitor - !! executor local > tasks to be completed: 1 -- submitted tasks are shown below
+~> TaskHandler[id: 7; name: PARETO_PART_AUDIT (pareto_final); status: RUNNING; exit: -; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/78/c839f678e44c52a7d7bd178a5933a2]
+дек.-02 00:51:16.642 [Task monitor] DEBUG n.processor.TaskPollingMonitor - Task completed > TaskHandler[id: 7; name: PARETO_PART_AUDIT (pareto_final); status: COMPLETED; exit: 0; error: -; workDir: /home/vitalii/study/code/iGEM/trismegistus/work/78/c839f678e44c52a7d7bd178a5933a2]
+дек.-02 00:51:16.649 [main] DEBUG nextflow.Session - Session await > all processes finished
+дек.-02 00:51:16.743 [Task monitor] DEBUG n.processor.TaskPollingMonitor - <<< barrier arrives (monitor: local) - terminating tasks monitor poll loop
+дек.-02 00:51:16.743 [main] DEBUG nextflow.Session - Session await > all barriers passed
+дек.-02 00:51:16.745 [main] DEBUG nextflow.util.ThreadPoolManager - Thread pool 'TaskFinalizer' shutdown completed (hard=false)
+дек.-02 00:51:16.746 [main] DEBUG nextflow.util.ThreadPoolManager - Thread pool 'PublishDir' shutdown completed (hard=false)
+дек.-02 00:51:16.751 [main] DEBUG n.trace.WorkflowStatsObserver - Workflow completed > WorkflowStats[succeededCount=7; failedCount=0; ignoredCount=0; cachedCount=0; pendingCount=0; submittedCount=0; runningCount=0; retriesCount=0; abortedCount=0; succeedDuration=1h 37m 16s; failedDuration=0ms; cachedDuration=0ms;loadCpus=0; loadMemory=0; peakRunning=4; peakCpus=4; peakMemory=8 GB; ]
+дек.-02 00:51:16.884 [main] DEBUG nextflow.trace.ReportObserver - Workflow completed -- rendering execution report
+дек.-02 00:51:17.250 [main] DEBUG nextflow.trace.TimelineObserver - Workflow completed -- rendering execution timeline
+дек.-02 00:51:17.309 [main] DEBUG nextflow.trace.TraceFileObserver - Workflow completed -- saving trace file
+дек.-02 00:51:17.314 [main] DEBUG nextflow.cache.CacheDB - Closing CacheDB done
+дек.-02 00:51:17.325 [main] DEBUG nextflow.util.ThreadPoolManager - Thread pool 'FileTransfer' shutdown completed (hard=false)
+дек.-02 00:51:17.325 [main] DEBUG nextflow.script.ScriptRunner - > Execution complete -- Goodbye

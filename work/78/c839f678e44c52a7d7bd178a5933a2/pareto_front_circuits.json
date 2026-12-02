@@ -1,0 +1,2484 @@
+{
+  "system_name": "T7_GFP_Inclusion_Bodies",
+  "audit_settings": {
+    "n_final_cells": 32,
+    "plant_uncertainty": 0.2,
+    "ctrl_uncertainty": 0.15,
+    "total_raw_candidates": 24,
+    "unique_part_matched_constructs": 14,
+    "pareto_front_size": 5
+  },
+  "pareto_front": [
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 2,
+      "pre_quant_loss": 50.71945533812679,
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 2.63,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 221.9,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 992.4,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 1.89,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(repress)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.35,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:0",
+            "part_id": "IF_sharp_midK",
+            "part_name": "Tandem operator pair (K_half ~ 60 mol, n = 2.6)",
+            "continuous_k_half": 33.0,
+            "matched_k_half": 60.0,
+            "continuous_hill_n": 2.24,
+            "matched_hill_n": 2.6
+          }
+        ],
+        "mean_quantization_drift": 0.4131
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:0",
+            "mode": "activate",
+            "k_half": 60.0,
+            "hill_n": 2.6
+          }
+        ],
+        "complexity": 2.5
+      },
+      "final_metrics": {
+        "total_loss": 51.85006720406518,
+        "mean_cell_cost": 50.75413078093637,
+        "cvar_25": 52.556471838758405,
+        "tail_excess": 1.8023410578220336,
+        "corridor_loss": 49.24128479340648,
+        "corridor_viol_fraction": 0.8181423611111112,
+        "safety_loss": 0.0008458709490740741,
+        "safety_viol_fraction": 0.04296875,
+        "ribosome_loss": 0.01674205991535329,
+        "ribosome_viol_fraction": 0.6458333333333334,
+        "mean_phi_tx": 0.7323581810189069,
+        "mean_phi_tl": 0.5258224095436064,
+        "resource_burden": 0.7418194094374866,
+        "complexity": 2.5,
+        "unified_risk_score": 50.86072869020652
+      },
+      "pareto_rank": 1
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1160.421891332882,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 4,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.39,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 357.4,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 899.9,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 3.3,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 12.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.57,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5006
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.0
+      },
+      "final_metrics": {
+        "total_loss": 52.7690951498802,
+        "mean_cell_cost": 51.59904527834338,
+        "cvar_25": 53.02416995718542,
+        "tail_excess": 1.4251246788420389,
+        "corridor_loss": 50.14986032166372,
+        "corridor_viol_fraction": 0.8003472222222223,
+        "safety_loss": 9.02307098765432e-05,
+        "safety_viol_fraction": 0.00390625,
+        "ribosome_loss": 0.011424850365300181,
+        "ribosome_viol_fraction": 0.5112847222222222,
+        "mean_phi_tx": 0.7073062838518503,
+        "mean_phi_tl": 0.5516638914214006,
+        "resource_burden": 0.741029824726749,
+        "complexity": 4.0,
+        "unified_risk_score": 51.40529133690888
+      },
+      "pareto_rank": 2
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 2,
+      "pre_quant_loss": 50.6201606961145,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 4,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 3.77,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 440.3,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 2.63,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 221.9,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 1325.9,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 2.91,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 992.4,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 1.89,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(repress)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.35,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:0",
+            "part_id": "IF_sharp_midK",
+            "part_name": "Tandem operator pair (K_half ~ 60 mol, n = 2.6)",
+            "continuous_k_half": 33.0,
+            "matched_k_half": 60.0,
+            "continuous_hill_n": 2.24,
+            "matched_hill_n": 2.6
+          }
+        ],
+        "mean_quantization_drift": 0.355
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:0",
+            "mode": "activate",
+            "k_half": 60.0,
+            "hill_n": 2.6
+          }
+        ],
+        "complexity": 4.0
+      },
+      "final_metrics": {
+        "total_loss": 52.65470615417244,
+        "mean_cell_cost": 51.28058610889403,
+        "cvar_25": 53.21588622209005,
+        "tail_excess": 1.9353001131960212,
+        "corridor_loss": 49.836456328138716,
+        "corridor_viol_fraction": 0.8001302083333333,
+        "safety_loss": 3.738117283950617e-05,
+        "safety_viol_fraction": 0.004340277777777778,
+        "ribosome_loss": 0.012309773151197953,
+        "ribosome_viol_fraction": 0.5707465277777778,
+        "mean_phi_tx": 0.7240144790497759,
+        "mean_phi_tl": 0.5423280347450814,
+        "resource_burden": 0.7336574862051426,
+        "complexity": 4.0,
+        "unified_risk_score": 51.508242724281594
+      },
+      "pareto_rank": 3
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1150.05582989482,
+      "node_composition": {
+        "srna": 1,
+        "protein": 1
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "protein",
+            "part_id": "BBa_C0012_AAV",
+            "part_name": "LacI-AAV (medium ssrA tag, medium RBS BBa_B0034)",
+            "continuous_tau_min": 37.96,
+            "matched_tau_min": 30.0,
+            "continuous_alpha_max": 114.5,
+            "matched_alpha_max": 130.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 8.5,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.38,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5714
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "protein",
+            "tau_min": 30.0,
+            "alpha_0": 1.5,
+            "alpha_max": 130.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 3.5
+      },
+      "final_metrics": {
+        "total_loss": 52.81470050933026,
+        "mean_cell_cost": 51.53873997944656,
+        "cvar_25": 53.4161413041558,
+        "tail_excess": 1.8774013247092398,
+        "corridor_loss": 50.10564669455494,
+        "corridor_viol_fraction": 0.7647569444444444,
+        "safety_loss": 0.0010746369598765432,
+        "safety_viol_fraction": 0.011284722222222222,
+        "ribosome_loss": 0.010849319308590519,
+        "ribosome_viol_fraction": 0.4887152777777778,
+        "mean_phi_tx": 0.7148175678104252,
+        "mean_phi_tl": 0.5564577386966888,
+        "resource_burden": 0.7287246934928862,
+        "complexity": 3.5,
+        "unified_risk_score": 51.72895659092676
+      },
+      "pareto_rank": 4
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 1,
+      "pre_quant_loss": 51.45322055704465,
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "n_edges": 2,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 2.79,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 581.4,
+            "matched_alpha_max": 550.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 4.5,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.0,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.46,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.6812
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 2.0
+      },
+      "final_metrics": {
+        "total_loss": 52.73904864929706,
+        "mean_cell_cost": 51.592784860870935,
+        "cvar_25": 53.708444331936256,
+        "tail_excess": 2.115659471065321,
+        "corridor_loss": 50.09561794897745,
+        "corridor_viol_fraction": 0.8111979166666667,
+        "safety_loss": 0.003205885223765432,
+        "safety_viol_fraction": 0.018663194444444444,
+        "ribosome_loss": 0.015018841741142713,
+        "ribosome_viol_fraction": 0.4856770833333333,
+        "mean_phi_tx": 0.7169596348528713,
+        "mean_phi_tl": 0.5560915474822035,
+        "resource_burden": 0.7269488176649251,
+        "complexity": 2.0,
+        "unified_risk_score": 51.976804565926315
+      },
+      "pareto_rank": 5
+    }
+  ],
+  "all_audited_constructs": [
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 1,
+      "pre_quant_loss": 51.45322055704465,
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "n_edges": 2,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 2.79,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 581.4,
+            "matched_alpha_max": 550.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 4.5,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.0,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.46,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.6812
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 2.0
+      },
+      "final_metrics": {
+        "total_loss": 52.73904864929706,
+        "mean_cell_cost": 51.592784860870935,
+        "cvar_25": 53.708444331936256,
+        "tail_excess": 2.115659471065321,
+        "corridor_loss": 50.09561794897745,
+        "corridor_viol_fraction": 0.8111979166666667,
+        "safety_loss": 0.003205885223765432,
+        "safety_viol_fraction": 0.018663194444444444,
+        "ribosome_loss": 0.015018841741142713,
+        "ribosome_viol_fraction": 0.4856770833333333,
+        "mean_phi_tx": 0.7169596348528713,
+        "mean_phi_tl": 0.5560915474822035,
+        "resource_burden": 0.7269488176649251,
+        "complexity": 2.0,
+        "unified_risk_score": 51.976804565926315
+      },
+      "pareto_rank": 5
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 1,
+      "pre_quant_loss": 52.78383658259163,
+      "node_composition": {
+        "srna": 0,
+        "protein": 1
+      },
+      "n_edges": 2,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "protein",
+            "part_id": "BBa_C0051_ASV",
+            "part_name": "cI-ASV (slow ssrA tag, strong RBS BBa_B0034)",
+            "continuous_tau_min": 30.03,
+            "matched_tau_min": 42.0,
+            "continuous_alpha_max": 244.3,
+            "matched_alpha_max": 240.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 1.98,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 4.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.34,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.6888
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 42.0,
+            "alpha_0": 3.0,
+            "alpha_max": 240.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 2.0
+      },
+      "final_metrics": {
+        "total_loss": 56.45600724071471,
+        "mean_cell_cost": 54.583885853492376,
+        "cvar_25": 58.51418932154823,
+        "tail_excess": 3.930303468055854,
+        "corridor_loss": 51.06909622470243,
+        "corridor_viol_fraction": 0.8363715277777777,
+        "safety_loss": 0.09354289081790124,
+        "safety_viol_fraction": 0.047309027777777776,
+        "ribosome_loss": 0.07345980653810186,
+        "ribosome_viol_fraction": 0.9809027777777778,
+        "mean_phi_tx": 0.6599904021549424,
+        "mean_phi_tl": 0.4190780014038818,
+        "resource_burden": 0.9209315964411757,
+        "complexity": 2.0,
+        "unified_risk_score": 56.07045175434295
+      }
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 1,
+      "pre_quant_loss": 54.61180377555234,
+      "node_composition": {
+        "srna": 0,
+        "protein": 1
+      },
+      "n_edges": 2,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "protein",
+            "part_id": "BBa_C0012_AAV",
+            "part_name": "LacI-AAV (medium ssrA tag, medium RBS BBa_B0034)",
+            "continuous_tau_min": 28.36,
+            "matched_tau_min": 30.0,
+            "continuous_alpha_max": 175.4,
+            "matched_alpha_max": 130.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 4.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 1.78,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 4.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.34,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.6965
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 30.0,
+            "alpha_0": 1.5,
+            "alpha_max": 130.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 2.0
+      },
+      "final_metrics": {
+        "total_loss": 151.92686240054,
+        "mean_cell_cost": 121.45646301620626,
+        "cvar_25": 196.88246147704055,
+        "tail_excess": 75.4259984608343,
+        "corridor_loss": 43.096556064433074,
+        "corridor_viol_fraction": 0.9171006944444444,
+        "safety_loss": 6.079270051118828,
+        "safety_viol_fraction": 0.6931423611111112,
+        "ribosome_loss": 0.3191241731357745,
+        "ribosome_viol_fraction": 0.9670138888888888,
+        "mean_phi_tx": 0.5054022114993594,
+        "mean_phi_tl": 0.26269522906201714,
+        "resource_burden": 1.2319025594386235,
+        "complexity": 2.0,
+        "unified_risk_score": 179.5798371778842
+      }
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 2,
+      "pre_quant_loss": 50.6201606961145,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 4,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 3.77,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 440.3,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 2.63,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 221.9,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 1325.9,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 2.91,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 992.4,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 1.89,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(repress)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.35,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:0",
+            "part_id": "IF_sharp_midK",
+            "part_name": "Tandem operator pair (K_half ~ 60 mol, n = 2.6)",
+            "continuous_k_half": 33.0,
+            "matched_k_half": 60.0,
+            "continuous_hill_n": 2.24,
+            "matched_hill_n": 2.6
+          }
+        ],
+        "mean_quantization_drift": 0.355
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:0",
+            "mode": "activate",
+            "k_half": 60.0,
+            "hill_n": 2.6
+          }
+        ],
+        "complexity": 4.0
+      },
+      "final_metrics": {
+        "total_loss": 52.65470615417244,
+        "mean_cell_cost": 51.28058610889403,
+        "cvar_25": 53.21588622209005,
+        "tail_excess": 1.9353001131960212,
+        "corridor_loss": 49.836456328138716,
+        "corridor_viol_fraction": 0.8001302083333333,
+        "safety_loss": 3.738117283950617e-05,
+        "safety_viol_fraction": 0.004340277777777778,
+        "ribosome_loss": 0.012309773151197953,
+        "ribosome_viol_fraction": 0.5707465277777778,
+        "mean_phi_tx": 0.7240144790497759,
+        "mean_phi_tl": 0.5423280347450814,
+        "resource_burden": 0.7336574862051426,
+        "complexity": 4.0,
+        "unified_risk_score": 51.508242724281594
+      },
+      "pareto_rank": 3
+    },
+    {
+      "source_branch": "branch_a_low_burden",
+      "source_island": 2,
+      "pre_quant_loss": 50.71945533812679,
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 2.63,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 221.9,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 992.4,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 1.89,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(repress)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 5.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.35,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:0",
+            "part_id": "IF_sharp_midK",
+            "part_name": "Tandem operator pair (K_half ~ 60 mol, n = 2.6)",
+            "continuous_k_half": 33.0,
+            "matched_k_half": 60.0,
+            "continuous_hill_n": 2.24,
+            "matched_hill_n": 2.6
+          }
+        ],
+        "mean_quantization_drift": 0.4131
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:0",
+            "mode": "activate",
+            "k_half": 60.0,
+            "hill_n": 2.6
+          }
+        ],
+        "complexity": 2.5
+      },
+      "final_metrics": {
+        "total_loss": 51.85006720406518,
+        "mean_cell_cost": 50.75413078093637,
+        "cvar_25": 52.556471838758405,
+        "tail_excess": 1.8023410578220336,
+        "corridor_loss": 49.24128479340648,
+        "corridor_viol_fraction": 0.8181423611111112,
+        "safety_loss": 0.0008458709490740741,
+        "safety_viol_fraction": 0.04296875,
+        "ribosome_loss": 0.01674205991535329,
+        "ribosome_viol_fraction": 0.6458333333333334,
+        "mean_phi_tx": 0.7323581810189069,
+        "mean_phi_tl": 0.5258224095436064,
+        "resource_burden": 0.7418194094374866,
+        "complexity": 2.5,
+        "unified_risk_score": 50.86072869020652
+      },
+      "pareto_rank": 1
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1150.05582989482,
+      "node_composition": {
+        "srna": 1,
+        "protein": 1
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "protein",
+            "part_id": "BBa_C0012_AAV",
+            "part_name": "LacI-AAV (medium ssrA tag, medium RBS BBa_B0034)",
+            "continuous_tau_min": 37.96,
+            "matched_tau_min": 30.0,
+            "continuous_alpha_max": 114.5,
+            "matched_alpha_max": 130.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 8.5,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.38,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5714
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "protein",
+            "tau_min": 30.0,
+            "alpha_0": 1.5,
+            "alpha_max": 130.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 3.5
+      },
+      "final_metrics": {
+        "total_loss": 52.81470050933026,
+        "mean_cell_cost": 51.53873997944656,
+        "cvar_25": 53.4161413041558,
+        "tail_excess": 1.8774013247092398,
+        "corridor_loss": 50.10564669455494,
+        "corridor_viol_fraction": 0.7647569444444444,
+        "safety_loss": 0.0010746369598765432,
+        "safety_viol_fraction": 0.011284722222222222,
+        "ribosome_loss": 0.010849319308590519,
+        "ribosome_viol_fraction": 0.4887152777777778,
+        "mean_phi_tx": 0.7148175678104252,
+        "mean_phi_tl": 0.5564577386966888,
+        "resource_burden": 0.7287246934928862,
+        "complexity": 3.5,
+        "unified_risk_score": 51.72895659092676
+      },
+      "pareto_rank": 4
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1160.421891332882,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 4,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.39,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 357.4,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_graded",
+            "part_name": "Attenuated RBS + single operator (K_half ~ 1200 mol, n = 1.5)",
+            "continuous_k_half": 899.9,
+            "matched_k_half": 1200.0,
+            "continuous_hill_n": 3.3,
+            "matched_hill_n": 1.5
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 12.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.57,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5006
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 1200.0,
+            "hill_n": 1.5
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.0
+      },
+      "final_metrics": {
+        "total_loss": 52.7690951498802,
+        "mean_cell_cost": 51.59904527834338,
+        "cvar_25": 53.02416995718542,
+        "tail_excess": 1.4251246788420389,
+        "corridor_loss": 50.14986032166372,
+        "corridor_viol_fraction": 0.8003472222222223,
+        "safety_loss": 9.02307098765432e-05,
+        "safety_viol_fraction": 0.00390625,
+        "ribosome_loss": 0.011424850365300181,
+        "ribosome_viol_fraction": 0.5112847222222222,
+        "mean_phi_tx": 0.7073062838518503,
+        "mean_phi_tl": 0.5516638914214006,
+        "resource_burden": 0.741029824726749,
+        "complexity": 4.0,
+        "unified_risk_score": 51.40529133690888
+      },
+      "pareto_rank": 2
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1166.7511938592206,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.11,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 395.4,
+            "matched_alpha_max": 550.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 9.4,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.66,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5639
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 3.5
+      },
+      "final_metrics": {
+        "total_loss": 52.95620203521515,
+        "mean_cell_cost": 51.73923398049129,
+        "cvar_25": 53.46915411730093,
+        "tail_excess": 1.729920136809639,
+        "corridor_loss": 50.22792382354665,
+        "corridor_viol_fraction": 0.7914496527777778,
+        "safety_loss": 0.0010336246141975306,
+        "safety_viol_fraction": 0.014322916666666666,
+        "ribosome_loss": 0.014115826210081762,
+        "ribosome_viol_fraction": 0.5698784722222222,
+        "mean_phi_tx": 0.7042201127258815,
+        "mean_phi_tl": 0.5414752208999692,
+        "resource_burden": 0.7543046663741491,
+        "complexity": 3.5,
+        "unified_risk_score": 51.765421690465544
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 2,
+      "pre_quant_loss": 1210.186439644678,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 3,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.14,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 372.1,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.39,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 357.4,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "Stress --(repress)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.39,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 31.1,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C0 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 12.9,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.57,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5064
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 3.5
+      },
+      "final_metrics": {
+        "total_loss": 52.838893851256174,
+        "mean_cell_cost": 51.53319328938092,
+        "cvar_25": 53.48494469406906,
+        "tail_excess": 1.9517514046881388,
+        "corridor_loss": 49.88643220021925,
+        "corridor_viol_fraction": 0.8059895833333334,
+        "safety_loss": 0.01058109413580247,
+        "safety_viol_fraction": 0.011284722222222222,
+        "ribosome_loss": 0.016717977392408684,
+        "ribosome_viol_fraction": 0.5516493055555556,
+        "mean_phi_tx": 0.7069527254466856,
+        "mean_phi_tl": 0.5415982825488989,
+        "resource_burden": 0.7514489920044156,
+        "complexity": 3.5,
+        "unified_risk_score": 51.74198622752348
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 1,
+      "pre_quant_loss": 1138.4151945050455,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 5,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 3.85,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 402.3,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.33,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 203.5,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_graded_midK",
+            "part_name": "Single operator site (K_half ~ 120 mol, n = 1.6)",
+            "continuous_k_half": 243.1,
+            "matched_k_half": 120.0,
+            "continuous_hill_n": 1.68,
+            "matched_hill_n": 1.6
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 482.3,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 3.01,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 7.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.33,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "Stress --(repress)--> C1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 3.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.55,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5754
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 120.0,
+            "hill_n": 1.6
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "Stress",
+            "target": "C1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.5
+      },
+      "final_metrics": {
+        "total_loss": 112.92853501432809,
+        "mean_cell_cost": 88.17263710951062,
+        "cvar_25": 148.37488187155432,
+        "tail_excess": 60.202244762043705,
+        "corridor_loss": 41.92588680044496,
+        "corridor_viol_fraction": 0.9066840277777777,
+        "safety_loss": 3.4707763144290125,
+        "safety_viol_fraction": 0.58984375,
+        "ribosome_loss": 0.251414491581265,
+        "ribosome_viol_fraction": 0.9561631944444444,
+        "mean_phi_tx": 0.5402545719403076,
+        "mean_phi_tl": 0.30236230577921086,
+        "resource_burden": 1.1573831222804816,
+        "complexity": 4.5,
+        "unified_risk_score": 134.25114329904073
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 1,
+      "pre_quant_loss": 1145.2848515563858,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 5,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 4.1,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 390.2,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.33,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 203.5,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 272.2,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 1.75,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 482.3,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 3.01,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 7.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.33,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "Stress --(repress)--> C1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 3.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.55,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5724
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "Stress",
+            "target": "C1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.5
+      },
+      "final_metrics": {
+        "total_loss": 104.65910386514014,
+        "mean_cell_cost": 84.78512090007506,
+        "cvar_25": 132.78257831273777,
+        "tail_excess": 47.99745741266271,
+        "corridor_loss": 42.36061431448302,
+        "corridor_viol_fraction": 0.9055989583333333,
+        "safety_loss": 3.1590735310570985,
+        "safety_viol_fraction": 0.5924479166666666,
+        "ribosome_loss": 0.2437654691945467,
+        "ribosome_viol_fraction": 0.9652777777777778,
+        "mean_phi_tx": 0.5429506240019846,
+        "mean_phi_tl": 0.3026218643528018,
+        "resource_burden": 1.1544275116452136,
+        "complexity": 4.5,
+        "unified_risk_score": 121.10511730924385
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 1,
+      "pre_quant_loss": 1155.0317751699683,
+      "node_composition": {
+        "srna": 1,
+        "protein": 1
+      },
+      "n_edges": 5,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "protein",
+            "part_id": "BBa_C0012_AAV",
+            "part_name": "LacI-AAV (medium ssrA tag, medium RBS BBa_B0034)",
+            "continuous_tau_min": 27.94,
+            "matched_tau_min": 30.0,
+            "continuous_alpha_max": 133.3,
+            "matched_alpha_max": 130.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 4.15,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 187.2,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_graded_midK",
+            "part_name": "Single operator site (K_half ~ 120 mol, n = 1.6)",
+            "continuous_k_half": 207.6,
+            "matched_k_half": 120.0,
+            "continuous_hill_n": 1.97,
+            "matched_hill_n": 1.6
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 719.2,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 2.56,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 7.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.33,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "Stress --(repress)--> C1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 3.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.55,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.6067
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 30.0,
+            "alpha_0": 1.5,
+            "alpha_max": 130.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 120.0,
+            "hill_n": 1.6
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "Stress",
+            "target": "C1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.5
+      },
+      "final_metrics": {
+        "total_loss": 100.20114215450312,
+        "mean_cell_cost": 82.99048285905712,
+        "cvar_25": 124.3296310976721,
+        "tail_excess": 41.33914823861498,
+        "corridor_loss": 41.702905048349976,
+        "corridor_viol_fraction": 0.9038628472222223,
+        "safety_loss": 3.054440271026235,
+        "safety_viol_fraction": 0.6085069444444444,
+        "ribosome_loss": 0.25382213980985247,
+        "ribosome_viol_fraction": 0.9696180555555556,
+        "mean_phi_tx": 0.5415118808087881,
+        "mean_phi_tl": 0.2940030301391039,
+        "resource_burden": 1.164485089052108,
+        "complexity": 4.5,
+        "unified_risk_score": 113.96572828965532
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 1,
+      "pre_quant_loss": 1166.3859679684115,
+      "node_composition": {
+        "srna": 1,
+        "protein": 1
+      },
+      "n_edges": 5,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "protein",
+            "part_id": "BBa_C0012_AAV",
+            "part_name": "LacI-AAV (medium ssrA tag, medium RBS BBa_B0034)",
+            "continuous_tau_min": 22.37,
+            "matched_tau_min": 30.0,
+            "continuous_alpha_max": 162.5,
+            "matched_alpha_max": 130.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115003_SgrS_med",
+            "part_name": "Synthetic SgrS-S sRNA (medium)",
+            "continuous_tau_min": 3.33,
+            "matched_tau_min": 3.2,
+            "continuous_alpha_max": 203.5,
+            "matched_alpha_max": 280.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 272.2,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 1.75,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 482.3,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 3.01,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 7.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.33,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "Stress --(repress)--> C1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 3.8,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.8,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.55,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5827
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 30.0,
+            "alpha_0": 1.5,
+            "alpha_max": 130.0,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 3.2,
+            "alpha_0": 2.5,
+            "alpha_max": 280.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "Stress",
+            "target": "C1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.5
+      },
+      "final_metrics": {
+        "total_loss": 111.4872714168538,
+        "mean_cell_cost": 87.80219910770163,
+        "cvar_25": 145.32737988058207,
+        "tail_excess": 57.52518077288045,
+        "corridor_loss": 41.85023711992416,
+        "corridor_viol_fraction": 0.9047309027777777,
+        "safety_loss": 3.4421173352623455,
+        "safety_viol_fraction": 0.5872395833333334,
+        "ribosome_loss": 0.2555360704950982,
+        "ribosome_viol_fraction": 0.9691840277777778,
+        "mean_phi_tx": 0.5410909558751895,
+        "mean_phi_tl": 0.29713501097018447,
+        "resource_burden": 1.161774033154626,
+        "complexity": 4.5,
+        "unified_risk_score": 131.73115046632765
+      }
+    },
+    {
+      "source_branch": "branch_b_strict_noise",
+      "source_island": 1,
+      "pre_quant_loss": 1178.723408339423,
+      "node_composition": {
+        "srna": 2,
+        "protein": 0
+      },
+      "n_edges": 5,
+      "bill_of_materials": {
+        "nodes": [
+          {
+            "node_id": "C0",
+            "family": "srna",
+            "part_id": "BBa_K115004_RyhB_strong",
+            "part_name": "Synthetic RyhB-R2 sRNA (strong/stabilized)",
+            "continuous_tau_min": 3.85,
+            "matched_tau_min": 4.5,
+            "continuous_alpha_max": 402.3,
+            "matched_alpha_max": 550.0
+          },
+          {
+            "node_id": "C1",
+            "family": "srna",
+            "part_id": "BBa_K115002_MicF_weak",
+            "part_name": "Synthetic MicF-M7.4 sRNA (weak/fast)",
+            "continuous_tau_min": 3.21,
+            "matched_tau_min": 2.2,
+            "continuous_alpha_max": 119.2,
+            "matched_alpha_max": 120.0
+          }
+        ],
+        "edges": [
+          {
+            "edge": "GFP_sol --(activate)--> C0",
+            "part_id": "IF_graded_midK",
+            "part_name": "Single operator site (K_half ~ 120 mol, n = 1.6)",
+            "continuous_k_half": 243.1,
+            "matched_k_half": 120.0,
+            "continuous_hill_n": 1.68,
+            "matched_hill_n": 1.6
+          },
+          {
+            "edge": "GFP_sol --(activate)--> C1",
+            "part_id": "IF_high_threshold_sharp",
+            "part_name": "Attenuated RBS + cooperative operator (K_half ~ 450 mol, n = 2.8)",
+            "continuous_k_half": 482.3,
+            "matched_k_half": 450.0,
+            "continuous_hill_n": 3.01,
+            "matched_hill_n": 2.8
+          },
+          {
+            "edge": "C1 --(activate)--> act:1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 7.3,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 2.33,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "Stress --(repress)--> C1",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 6.0,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.45,
+            "matched_hill_n": 3.2
+          },
+          {
+            "edge": "C1 --(activate)--> C0",
+            "part_id": "IF_ultra_sensitive_lowK",
+            "part_name": "High-affinity cooperative operator (K_half ~ 15 mol, n = 3.2)",
+            "continuous_k_half": 2.2,
+            "matched_k_half": 15.0,
+            "continuous_hill_n": 3.55,
+            "matched_hill_n": 3.2
+          }
+        ],
+        "mean_quantization_drift": 0.5343
+      },
+      "quantized_circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 4.5,
+            "alpha_0": 5.0,
+            "alpha_max": 550.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          },
+          {
+            "id": "C1",
+            "family": "srna",
+            "tau_min": 2.2,
+            "alpha_0": 1.0,
+            "alpha_max": 120.0,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "GFP_sol",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 120.0,
+            "hill_n": 1.6
+          },
+          {
+            "source": "GFP_sol",
+            "target": "C1",
+            "mode": "activate",
+            "k_half": 450.0,
+            "hill_n": 2.8
+          },
+          {
+            "source": "C1",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "Stress",
+            "target": "C1",
+            "mode": "repress",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          },
+          {
+            "source": "C1",
+            "target": "C0",
+            "mode": "activate",
+            "k_half": 15.0,
+            "hill_n": 3.2
+          }
+        ],
+        "complexity": 4.5
+      },
+      "final_metrics": {
+        "total_loss": 202.26246272859174,
+        "mean_cell_cost": 169.05622374075085,
+        "cvar_25": 250.38432121035308,
+        "tail_excess": 81.32809746960223,
+        "corridor_loss": 41.13664704313986,
+        "corridor_viol_fraction": 0.9157986111111112,
+        "safety_loss": 10.106244183641975,
+        "safety_viol_fraction": 0.7855902777777778,
+        "ribosome_loss": 0.4195682924991402,
+        "ribosome_viol_fraction": 0.9861111111111112,
+        "mean_phi_tx": 0.4392289281336304,
+        "mean_phi_tl": 0.20023575580198302,
+        "resource_burden": 1.3605353160643867,
+        "complexity": 4.5,
+        "unified_risk_score": 231.6697381475167
+      }
+    }
+  ]
+}

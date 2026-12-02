@@ -1,0 +1,13 @@
+=== TRISMEGISTUS Stage 1 Audit: T7_GFP_Inclusion_Bodies ===
+Lin Controllability : PASS (actuators -> ['mRNA_G'])
+Time Horizon        : 720.0 min (72 grid points)
+Open-Loop Ensemble  : 12 RSSA cells + 1 ODE nominal trajectory
+
+--- Target Tracking (Open-Loop RSSA Mean Rel. Error) ---
+  * Soluble_GFP_Profile     : rel_err = 0.628 (tau_eff = 40.0 min)
+  * Soluble_Fraction        : rel_err = 0.508 (tau_eff = 60.0 min)
+
+--- Safety Ceilings & Host Burden (Open-Loop RSSA) ---
+  * GFP_ib                  : 95th_peak = 10155.3 / ceiling = 1500.0 [VIOLATED, 79.7% of time]
+  * Stress                  : 95th_peak = 46.8 / ceiling = 120.0 [OK, 0.0% of time]
+  * Free Ribosomes (Phi_TL) : 5th_pct = 0.128 / floor = 0.550 [COLLAPSED, 98.6% of time]

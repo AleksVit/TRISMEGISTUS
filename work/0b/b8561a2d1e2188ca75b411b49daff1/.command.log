@@ -1,0 +1,17 @@
+=== TRISMEGISTUS Stage 2 Oracle & Noise Floor: T7_GFP_Inclusion_Bodies ===
+Oracle Optimization : loss = 0.6571 (iters = 35)
+Target Feasibility  : WARNING (Tight Constraints)
+Oracle-RSSA Ensemble: 24 stochastic cells driven by u*(t)
+
+--- Ideal Oracle-RSSA Target Tracking & Intrinsic Noise Floor ---
+  * Soluble_GFP_Profile     : rel_err = 0.745 | sigma_plant = 100.8 | corridor A/B = +/-1181.1 / +/-360.1
+  * Soluble_Fraction        : rel_err = 0.131 | sigma_plant = 0.0 | corridor A/B = +/-0.1 / +/-0.1
+
+--- Safety Ceilings & Host Burden Under Ideal Control u*(t) ---
+  * GFP_ib                  : 95th_peak = 717.3 / ceiling = 1500.0 (0.0% violated)
+  * Stress                  : 95th_peak = 9.0 / ceiling = 120.0 (0.0% violated)
+  * Free Ribosomes (Phi_TL) : 5th_pct = 0.441 / floor = 0.550 (46.1% violated)
+
+--- Mean Optimal Actuator Effort u*(t) ---
+  * repress:R2_tx_mRNA      : mean = 0.603, peak = 0.889
+  * srna_degrade:mRNA_G     : mean = 0.422, peak = 0.497

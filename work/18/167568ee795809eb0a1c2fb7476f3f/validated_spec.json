@@ -1,0 +1,336 @@
+{
+  "name": "T7_GFP_Inclusion_Bodies",
+  "host": {
+    "mu_max": 1.04,
+    "v_cell_fL": 1.0,
+    "k_rnase_saturation": 500.0,
+    "spatial_field": null
+  },
+  "species": [
+    {
+      "name": "T7_RNAP",
+      "x0": 20.0,
+      "tau_min": 35.0,
+      "w_tx": 0.015,
+      "w_tl": 0.03
+    },
+    {
+      "name": "mRNA_G",
+      "x0": 1.0,
+      "tau_min": 3.0,
+      "w_tx": 0.025,
+      "w_tl": 0.09
+    },
+    {
+      "name": "GFP_sol",
+      "x0": 0.0,
+      "tau_min": 40.0,
+      "w_tx": 0.0,
+      "w_tl": 0.0
+    },
+    {
+      "name": "GFP_ib",
+      "x0": 0.0,
+      "tau_min": 60.0,
+      "w_tx": 0.0,
+      "w_tl": 0.0
+    },
+    {
+      "name": "Stress",
+      "x0": 5.0,
+      "tau_min": 15.0,
+      "w_tx": 0.005,
+      "w_tl": 0.01
+    }
+  ],
+  "parameters": {
+    "k_t7_ind": 15.0,
+    "k_tx_gfp": 120.0,
+    "k_tl_gfp": 300.0,
+    "k_agg": 1.5e-07,
+    "k_stress": 0.08,
+    "deg_mrna": 12.0,
+    "deg_stress": 2.0
+  },
+  "reactions": [
+    {
+      "id": "R1_synth_T7",
+      "reactants": {},
+      "products": {
+        "T7_RNAP": 1
+      },
+      "rate": "k_t7_ind * phi_tx * phi_tl",
+      "rate_vars": [
+        "k_t7_ind",
+        "phi_tl",
+        "phi_tx"
+      ]
+    },
+    {
+      "id": "R2_tx_mRNA",
+      "reactants": {},
+      "products": {
+        "mRNA_G": 1
+      },
+      "rate": "k_tx_gfp * T7_RNAP * phi_tx",
+      "rate_vars": [
+        "T7_RNAP",
+        "k_tx_gfp",
+        "phi_tx"
+      ]
+    },
+    {
+      "id": "R3_tl_GFP",
+      "reactants": {},
+      "products": {
+        "GFP_sol": 1
+      },
+      "rate": "k_tl_gfp * mRNA_G * phi_tl",
+      "rate_vars": [
+        "k_tl_gfp",
+        "mRNA_G",
+        "phi_tl"
+      ]
+    },
+    {
+      "id": "R4_aggregation",
+      "reactants": {
+        "GFP_sol": 2
+      },
+      "products": {
+        "GFP_ib": 1
+      },
+      "rate": "k_agg * (GFP_sol ** 2.9)",
+      "rate_vars": [
+        "GFP_sol",
+        "k_agg"
+      ]
+    },
+    {
+      "id": "R5_stress_response",
+      "reactants": {},
+      "products": {
+        "Stress": 1
+      },
+      "rate": "k_stress * GFP_ib * phi_tx * phi_tl",
+      "rate_vars": [
+        "GFP_ib",
+        "k_stress",
+        "phi_tl",
+        "phi_tx"
+      ]
+    },
+    {
+      "id": "R6_deg_mRNA",
+      "reactants": {
+        "mRNA_G": 1
+      },
+      "products": {},
+      "rate": "(deg_mrna + mu) * mRNA_G",
+      "rate_vars": [
+        "deg_mrna",
+        "mRNA_G",
+        "mu"
+      ]
+    },
+    {
+      "id": "R7_dilute_T7",
+      "reactants": {
+        "T7_RNAP": 1
+      },
+      "products": {},
+      "rate": "mu * T7_RNAP",
+      "rate_vars": [
+        "T7_RNAP",
+        "mu"
+      ]
+    },
+    {
+      "id": "R8_dilute_GFP",
+      "reactants": {
+        "GFP_sol": 1
+      },
+      "products": {},
+      "rate": "mu * GFP_sol",
+      "rate_vars": [
+        "GFP_sol",
+        "mu"
+      ]
+    },
+    {
+      "id": "R9_deg_Stress",
+      "reactants": {
+        "Stress": 1
+      },
+      "products": {},
+      "rate": "(deg_stress + mu) * Stress",
+      "rate_vars": [
+        "Stress",
+        "deg_stress",
+        "mu"
+      ]
+    }
+  ],
+  "interface": {
+    "sensors": [
+      "Stress",
+      "GFP_sol"
+    ],
+    "actuators": [
+      {
+        "mode": "repress",
+        "reaction": "R2_tx_mRNA",
+        "target_species": null,
+        "enabled": true
+      },
+      {
+        "mode": "srna_degrade",
+        "reaction": null,
+        "target_species": "mRNA_G",
+        "enabled": true
+      }
+    ],
+    "library": {
+      "allow_srna": true,
+      "allow_proteins": true,
+      "direct_sensor_actuation": false,
+      "max_nodes": 3,
+      "max_edges": 5,
+      "hill_n_bounds": [
+        1.2,
+        3.8
+      ],
+      "ctrl_param_uncertainty": 0.15
+    },
+    "forbidden_sensors": [
+      "GFP_ib"
+    ]
+  },
+  "objective": {
+    "t_horizon_min": 720.0,
+    "targets": [
+      {
+        "name": "Soluble_GFP_Profile",
+        "observable": "GFP_sol",
+        "weight": 1.0,
+        "reference": {
+          "type": "formula",
+          "expr": "12000.0 * (1.0 - exp(-t / 90.0))",
+          "file": null,
+          "t_points": null,
+          "y_points": null
+        },
+        "observable_vars": [
+          "GFP_sol"
+        ],
+        "eff_tau_min": 40.0
+      },
+      {
+        "name": "Soluble_Fraction",
+        "observable": "GFP_sol / (GFP_sol + GFP_ib + 1.0)",
+        "weight": 0.8,
+        "reference": {
+          "type": "formula",
+          "expr": "0.90",
+          "file": null,
+          "t_points": null,
+          "y_points": null
+        },
+        "observable_vars": [
+          "GFP_ib",
+          "GFP_sol"
+        ],
+        "eff_tau_min": 60.0
+      }
+    ],
+    "safety_ceilings": {
+      "GFP_ib": 1500.0,
+      "Stress": 120.0
+    },
+    "min_free_ribosomes": 0.55
+  },
+  "stoich_matrix": [
+    [
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      -1,
+      0,
+      0
+    ],
+    [
+      0,
+      1,
+      0,
+      0,
+      0,
+      -1,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      1,
+      -2,
+      0,
+      0,
+      0,
+      -1,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    [
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      -1
+    ]
+  ],
+  "audit_report": {
+    "lin_controllable": true,
+    "allowed_sensors": [
+      "Stress",
+      "GFP_sol"
+    ],
+    "forbidden_sensors": [
+      "GFP_ib"
+    ],
+    "active_actuators": [
+      "repress:R2_tx_mRNA",
+      "srna_degrade:mRNA_G"
+    ],
+    "actuated_species": [
+      "mRNA_G"
+    ],
+    "reachable_species": [
+      "GFP_ib",
+      "GFP_sol",
+      "Stress",
+      "mRNA_G"
+    ],
+    "sensors_in_closed_loop": [
+      "GFP_sol",
+      "Stress"
+    ]
+  }
+}

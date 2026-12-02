@@ -1,0 +1,346 @@
+{
+  "system_name": "T7_GFP_Inclusion_Bodies",
+  "branch": "branch_a_low_burden",
+  "island_id": 1,
+  "search_stats": {
+    "sa_steps": 30,
+    "ode_stable_accepted": 30,
+    "rssa_scout_evaluated": 28,
+    "k_scout": 3,
+    "k_audit": 12,
+    "plant_uncertainty": 0.2,
+    "ctrl_uncertainty": 0.15
+  },
+  "candidates": [
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 48.961014038503066,
+      "robust_metrics": {
+        "total_loss": 51.45322055704465,
+        "mean_cell_cost": 50.09700795577216,
+        "cvar_25": 52.73753945895339,
+        "tail_excess": 2.6405315031812293,
+        "corridor_loss": 47.96428238053432,
+        "corridor_viol_fraction": 0.7586805555555556,
+        "safety_loss": 0.019959829218106993,
+        "safety_viol_fraction": 0.08912037037037036,
+        "ribosome_loss": 0.04689994244400713,
+        "ribosome_viol_fraction": 0.6215277777777778,
+        "mean_phi_tx": 0.7036775925820064,
+        "mean_phi_tl": 0.5050956295399488,
+        "resource_burden": 0.791226777878045,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 2.792085269972839,
+            "alpha_0": 7.284586099749694,
+            "alpha_max": 581.3973479281286,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 4.450009015061768,
+            "hill_n": 1.9981405684317795
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 5.80305843506746,
+            "hill_n": 3.462129994678612
+          }
+        ],
+        "complexity": 2.0
+      }
+    },
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 51.31582822630686,
+      "robust_metrics": {
+        "total_loss": 51.942804293468534,
+        "mean_cell_cost": 50.91800978198501,
+        "cvar_25": 52.729996060693814,
+        "tail_excess": 1.811986278708801,
+        "corridor_loss": 48.93745061054474,
+        "corridor_viol_fraction": 0.7824074074074074,
+        "safety_loss": 0.02833792026748971,
+        "safety_viol_fraction": 0.06481481481481481,
+        "ribosome_loss": 0.028860528679934886,
+        "ribosome_viol_fraction": 0.5509259259259259,
+        "mean_phi_tx": 0.7197597183146457,
+        "mean_phi_tl": 0.5291853697792105,
+        "resource_burden": 0.7510549119061437,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 2.792085269972839,
+            "alpha_0": 7.284586099749694,
+            "alpha_max": 581.3973479281286,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 4.8461442267287405,
+            "hill_n": 1.7790363873419304
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 4.086648055888984,
+            "hill_n": 3.343653574275036
+          }
+        ],
+        "complexity": 2.0
+      }
+    },
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 49.30873340968124,
+      "robust_metrics": {
+        "total_loss": 52.69834801665431,
+        "mean_cell_cost": 51.49915354280069,
+        "cvar_25": 53.747139727434735,
+        "tail_excess": 2.247986184634044,
+        "corridor_loss": 47.446365884799285,
+        "corridor_viol_fraction": 0.7928240740740741,
+        "safety_loss": 0.1675992037037037,
+        "safety_viol_fraction": 0.12152777777777778,
+        "ribosome_loss": 0.0576456766965997,
+        "ribosome_viol_fraction": 0.6458333333333334,
+        "mean_phi_tx": 0.6929125733699727,
+        "mean_phi_tl": 0.4931205118572703,
+        "resource_burden": 0.8139669147727572,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 1,
+        "protein": 0
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "srna",
+            "tau_min": 2.792085269972839,
+            "alpha_0": 7.284586099749694,
+            "alpha_max": 581.3973479281286,
+            "w_tx": 0.002,
+            "w_tl": 0.0
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 4.8461442267287405,
+            "hill_n": 1.7790363873419304
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 5.80305843506746,
+            "hill_n": 3.462129994678612
+          }
+        ],
+        "complexity": 2.0
+      }
+    },
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 52.980791573552196,
+      "robust_metrics": {
+        "total_loss": 52.78383658259163,
+        "mean_cell_cost": 51.67142498782678,
+        "cvar_25": 53.70245397473891,
+        "tail_excess": 2.0310289869121263,
+        "corridor_loss": 49.79321336817248,
+        "corridor_viol_fraction": 0.7905092592592593,
+        "safety_loss": 2.3739711934156377e-05,
+        "safety_viol_fraction": 0.004629629629629629,
+        "ribosome_loss": 0.037314148842536775,
+        "ribosome_viol_fraction": 0.8831018518518519,
+        "mean_phi_tx": 0.6979671180169026,
+        "mean_phi_tl": 0.46604107382436777,
+        "resource_burden": 0.8359918081587296,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 0,
+        "protein": 1
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 30.02860402911364,
+            "alpha_0": 1.8849145406460168,
+            "alpha_max": 244.3095744870274,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 5.1865840572801805,
+            "hill_n": 1.9807782126235136
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 4.086648055888984,
+            "hill_n": 3.343653574275036
+          }
+        ],
+        "complexity": 2.0
+      }
+    },
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 52.45036304863806,
+      "robust_metrics": {
+        "total_loss": 53.48432372324856,
+        "mean_cell_cost": 52.287866364798056,
+        "cvar_25": 54.52900976092432,
+        "tail_excess": 2.2411433961262617,
+        "corridor_loss": 50.28770867360917,
+        "corridor_viol_fraction": 0.8055555555555556,
+        "safety_loss": 5.7901234567901236e-06,
+        "safety_viol_fraction": 0.006944444444444444,
+        "ribosome_loss": 0.04639625523152177,
+        "ribosome_viol_fraction": 0.8900462962962963,
+        "mean_phi_tx": 0.6896907728789828,
+        "mean_phi_tl": 0.45690608412535066,
+        "resource_burden": 0.8534031429956664,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 0,
+        "protein": 1
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 30.02860402911364,
+            "alpha_0": 1.8849145406460168,
+            "alpha_max": 244.3095744870274,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 6.424326291074378,
+            "hill_n": 1.894698119703278
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 4.086648055888984,
+            "hill_n": 3.343653574275036
+          }
+        ],
+        "complexity": 2.0
+      }
+    },
+    {
+      "island_id": 1,
+      "branch": "branch_a_low_burden",
+      "scout_loss": 51.60053547015043,
+      "robust_metrics": {
+        "total_loss": 54.61180377555234,
+        "mean_cell_cost": 53.286903959031285,
+        "cvar_25": 55.849153500333934,
+        "tail_excess": 2.5622495413026485,
+        "corridor_loss": 49.85627544525385,
+        "corridor_viol_fraction": 0.7829861111111112,
+        "safety_loss": 0.10766610185185184,
+        "safety_viol_fraction": 0.08101851851851852,
+        "ribosome_loss": 0.06216151861307354,
+        "ribosome_viol_fraction": 0.8229166666666666,
+        "mean_phi_tx": 0.692773303998378,
+        "mean_phi_tl": 0.46443774854357556,
+        "resource_burden": 0.8427889474580463,
+        "complexity": 2.0
+      },
+      "node_composition": {
+        "srna": 0,
+        "protein": 1
+      },
+      "circuit": {
+        "nodes": [
+          {
+            "id": "C0",
+            "family": "protein",
+            "tau_min": 28.36204640571204,
+            "alpha_0": 1.4217815377156262,
+            "alpha_max": 175.44987493977777,
+            "w_tx": 0.004,
+            "w_tl": 0.012
+          }
+        ],
+        "edges": [
+          {
+            "source": "Stress",
+            "target": "C0",
+            "mode": "repress",
+            "k_half": 4.8461442267287405,
+            "hill_n": 1.7790363873419304
+          },
+          {
+            "source": "C0",
+            "target": "act:1",
+            "mode": "activate",
+            "k_half": 4.086648055888984,
+            "hill_n": 3.343653574275036
+          }
+        ],
+        "complexity": 2.0
+      }
+    }
+  ]
+}

@@ -93,15 +93,24 @@ reactions:
     rate: "(deg_stress + mu) * Stress"
 
 interface:
+  # Белый список допустимых входов (молекул, которые контроллер физически может считывать)
   sensors: ["Stress", "GFP_sol"]
+  # Явный запрет на прямое считывание агрегатов (тельца включения не связываются с ДНК/РНК)
+  forbidden_sensors: ["GFP_ib"]
+
+  # Белый список допустимых точек воздействия (выходов контроллера)
   actuators:
     - reaction: R2_tx_mRNA
       mode: repress
+      enabled: true
     - target_species: mRNA_G
-      mode: srna_degrade
+      mode: srna_degrade       # Автоматически отключается, если library.allow_srna: false
+      enabled: true
+
   library:
-    allow_srna: true
-    allow_proteins: true
+    allow_srna: true           # Переключи в false для чисто белкового контроллера без sRNA
+    allow_proteins: true       # Белковые транскрипционные факторы
+    direct_sensor_actuation: false  # Сенсор обязан экспрессировать узел (белок/sRNA), а не действовать напрямую
     max_nodes: 3
     max_edges: 5
     hill_n_bounds: [1.2, 3.8]

@@ -1,0 +1,58 @@
+дек.-01 23:53:06.602 [main] DEBUG nextflow.cli.Launcher - $> nextflow run main.nf -profile test
+дек.-01 23:53:06.713 [main] DEBUG nextflow.cli.CmdRun - N E X T F L O W  ~  version 26.10.7
+дек.-01 23:53:06.765 [main] DEBUG nextflow.plugin.PluginsFacade - Setting up plugin manager > mode=prod; embedded=false; plugins-dir=/home/vitalii/.nextflow/plugins; core-plugins: nf-agent-pi@0.6.0,nf-agent@0.2.0,nf-amazon@3.12.1,nf-azure@1.24.5,nf-cloudcache@0.6.2,nf-codecommit@0.6.1,nf-console@1.3.1,nf-google@1.29.1,nf-k8s@1.6.2,nf-seqera@0.26.3,nf-tower@1.32.2,nf-wave@1.22.7
+дек.-01 23:53:06.795 [main] INFO  o.pf4j.DefaultPluginStatusProvider - Enabled plugins: []
+дек.-01 23:53:06.796 [main] INFO  o.pf4j.DefaultPluginStatusProvider - Disabled plugins: []
+дек.-01 23:53:06.801 [main] INFO  org.pf4j.DefaultPluginManager - PF4J version 3.14.1 in 'deployment' mode
+дек.-01 23:53:06.827 [main] DEBUG nextflow.util.RetryConfig - Missing nextflow session - using default retry config
+дек.-01 23:53:06.993 [main] DEBUG nextflow.plugin.PluginUpdater - Using plugin repository: HttpPluginRepository [registry]; url=https://registry.nextflow.io/api
+дек.-01 23:53:07.006 [main] INFO  org.pf4j.AbstractPluginManager - No plugins
+дек.-01 23:53:07.049 [main] DEBUG nextflow.config.ConfigCmdAdapter - Found config local: /home/vitalii/study/code/iGEM/trismegistus/nextflow.config
+дек.-01 23:53:07.054 [main] DEBUG nextflow.config.ConfigCmdAdapter - Parsing config file: /home/vitalii/study/code/iGEM/trismegistus/nextflow.config
+дек.-01 23:53:07.061 [main] DEBUG nextflow.config.ConfigParserFactory - Using config parser v2
+дек.-01 23:53:07.077 [main] DEBUG nextflow.config.ConfigBuilder - Applying config profile: `test`
+дек.-01 23:53:07.386 [main] ERROR nextflow.cli.Launcher - Config parsing failed
+nextflow.exception.ConfigParseException: Config parsing failed
+	at nextflow.config.parser.v2.ConfigParserV2.parse(ConfigParserV2.groovy:162)
+	at org.codehaus.groovy.vmplugin.v8.IndyInterface.fromCache(IndyInterface.java:321)
+	at nextflow.config.parser.v2.ConfigParserV2.parse(ConfigParserV2.groovy:192)
+	at nextflow.config.ConfigBuilder.parse0(ConfigBuilder.groovy:277)
+	at nextflow.config.ConfigBuilder.merge0(ConfigBuilder.groovy:258)
+	at nextflow.config.ConfigBuilder.build(ConfigBuilder.groovy:211)
+	at org.codehaus.groovy.vmplugin.v8.IndyInterface.fromCache(IndyInterface.java:321)
+	at nextflow.config.ConfigCmdAdapter.buildGivenFiles(ConfigCmdAdapter.groovy:299)
+	at nextflow.config.ConfigCmdAdapter.buildConfigObject(ConfigCmdAdapter.groovy:141)
+	at nextflow.config.ConfigCmdAdapter.build(ConfigCmdAdapter.groovy:131)
+	at nextflow.cli.CmdRun.run(CmdRun.groovy:374)
+	at nextflow.cli.Launcher.run(Launcher.groovy:535)
+	at nextflow.cli.Launcher.main(Launcher.groovy:641)
+Caused by: org.codehaus.groovy.control.MultipleCompilationErrorsException: startup failed:
+_nf_config_c1bff5aa8c9da852: 132: Unexpected input: '(' @ line 132, column 14.
+   def check_max(obj, type) {
+                ^
+
+1 error
+
+	at org.codehaus.groovy.control.ErrorCollector.failIfErrors(ErrorCollector.java:292)
+	at org.codehaus.groovy.control.ErrorCollector.addFatalError(ErrorCollector.java:148)
+	at nextflow.config.parser.ConfigAstBuilder.collectSyntaxError(ConfigAstBuilder.java:1377)
+	at nextflow.config.parser.ConfigAstBuilder$1.syntaxError(ConfigAstBuilder.java:1402)
+	at org.antlr.v4.runtime.ProxyErrorListener.syntaxError(ProxyErrorListener.java:44)
+	at org.antlr.v4.runtime.Parser.notifyErrorListeners(Parser.java:590)
+	at nextflow.script.parser.DescriptiveErrorStrategy.notifyErrorListeners(DescriptiveErrorStrategy.java:124)
+	at nextflow.script.parser.DescriptiveErrorStrategy.reportNoViableAlternative(DescriptiveErrorStrategy.java:93)
+	at nextflow.script.parser.DescriptiveErrorStrategy.recover(DescriptiveErrorStrategy.java:51)
+	at nextflow.config.parser.ConfigParser.compilationUnit(ConfigParser.java:348)
+	at nextflow.config.parser.ConfigAstBuilder.buildCST(ConfigAstBuilder.java:171)
+	at nextflow.config.parser.ConfigAstBuilder.buildCST(ConfigAstBuilder.java:156)
+	at nextflow.config.parser.ConfigAstBuilder.buildAST(ConfigAstBuilder.java:185)
+	at nextflow.config.parser.ConfigParserPlugin.buildAST(ConfigParserPlugin.java:51)
+	at org.codehaus.groovy.control.SourceUnit.buildAST(SourceUnit.java:256)
+	at java.base/java.util.Iterator.forEachRemaining(Iterator.java:133)
+	at java.base/java.util.Spliterators$IteratorSpliterator.forEachRemaining(Spliterators.java:1939)
+	at java.base/java.util.stream.ReferencePipeline$Head.forEach(ReferencePipeline.java:803)
+	at org.codehaus.groovy.control.CompilationUnit.compile(CompilationUnit.java:631)
+	at nextflow.config.parser.v2.ConfigCompiler.compile0(ConfigCompiler.java:112)
+	at nextflow.config.parser.v2.ConfigCompiler.compile(ConfigCompiler.java:97)
+	at nextflow.config.parser.v2.ConfigParserV2.parse(ConfigParserV2.groovy:141)
+	... 12 common frames omitted
