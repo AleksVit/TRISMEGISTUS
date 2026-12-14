@@ -677,7 +677,8 @@ class CircuitMutator:
         self.rng = rng
         self.lib = spec.interface.library
         self.sensors = list(spec.interface.sensors)
-        self.n_actuators = len(spec.active_actuators())
+        self.active_actuators = list(spec.active_actuators())
+        self.n_actuators = len(self.active_actuators)
 
         oracle_sp = oracle_payload.get("oracle_rssa", {}).get("species", {})
         self.scales: Dict[str, float] = {}
@@ -693,9 +694,127 @@ class CircuitMutator:
         if self.lib.allow_proteins:
             self.allowed_families.append("protein")
 
-    def _random_node(self, node_id: str) -> ControllerNode:
-        family = str(self.rng.choice(self.allowed_families))
+        self.actuator_compatible_families: List[str] = [
+            fam for fam in self.allowed_families if self._family_compatible_actuators(fam)
+        ]
+        if not self.lib.direct_sensor_actuation and not self.actuator_compatible_families:
+            raise ValueError(
+                "No allowed node family is biophysically compatible with active actuators "
+                "(srna requires 'srna_degrade'; protein requires 'repress'/'activate')."
+            )
+
+    def _family_compatible_actuators(self, family: str) -> List[int]:
         if family == "srna":
+            return [i for i, a in enumerate(self.active_actuators) if a.mode == "srna_degrade"]
+        if family == "protein":
+            return [i for i, a in enumerate(self.active_actuators) if a.mode in ("repress", "activate")]
+        return []
+
+    def _compatible_actuators(self, src: str, nodes: List[ControllerNode]) -> List[int]:
+        if src in self.sensors:
+            return list(range(self.n_actuators)) if self.lib.direct_sensor_actuation else []
+        src_node = next((n for n in nodes if n.id == src), None)
+        if src_node is None:
+            return []
+        return self._family_compatible_actuators(src_node.family)
+
+    def _is_valid_edge(
+        self,
+        src: str,
+        dst: str,
+        edge_mode: str,
+        nodes: List[ControllerNode],
+    ) -> bool:
+        node_map = {n.id: n for n in nodes}
+        src_node = node_map.get(src)
+        dst_node = node_map.get(dst)
+
+        # Self-autoregulation (C_i -> C_i): biophysically valid only for transcription factor proteins
+        if src == dst:
+            return src_node is not None and src_node.family == "protein"
+
+        # Controller -> Plant actuator port rules
+        if dst.startswith("act:"):
+            act_idx = int(dst.split(":", 1)[1])
+            if act_idx not in self._compatible_actuators(src, nodes):
+                return False
+            # Presence of regulator drives actuator (u=0 when regulator=0)
+            if edge_mode != "activate":
+                return False
+            return True
+
+        # Internal controller -> controller edge rules
+        if dst_node is not None and src_node is not None:
+            if src_node.family == "srna":
+                # Antisense sRNAs post-transcriptionally repress target protein mRNAs
+                return dst_node.family == "protein" and edge_mode == "repress"
+
+        return True
+
+    def _sample_edge_mode(self, src: str, dst: str, nodes: List[ControllerNode]) -> str:
+        if dst.startswith("act:"):
+            return "activate"
+        src_node = next((n for n in nodes if n.id == src), None)
+        if src_node is not None and src_node.family == "srna":
+            return "repress"
+        return str(self.rng.choice(["activate", "repress"]))
+
+    def prune_dead_nodes(self, circuit: ControllerCircuit) -> Optional[ControllerCircuit]:
+        """Removes nodes/branches with no causal path to any actuator and verifies closed-loop connectivity."""
+        act_targets = {e.target for e in circuit.edges if e.target.startswith("act:")}
+        if not act_targets:
+            return None
+
+        # 1. Backward BFS from actuators to find all causally active controller nodes
+        rev_adj: Dict[str, List[str]] = {}
+        for e in circuit.edges:
+            rev_adj.setdefault(e.target, []).append(e.source)
+
+        visited_back = set(act_targets)
+        queue = list(act_targets)
+        while queue:
+            curr = queue.pop()
+            for prev in rev_adj.get(curr, []):
+                if prev not in visited_back:
+                    visited_back.add(prev)
+                    queue.append(prev)
+
+        alive_node_ids = {n.id for n in circuit.nodes if n.id in visited_back}
+        if not self.lib.direct_sensor_actuation and len(alive_node_ids) == 0:
+            return None
+
+        kept_nodes = [n for n in circuit.nodes if n.id in alive_node_ids]
+        valid_endpoints = set(self.sensors) | alive_node_ids | {f"act:{i}" for i in range(self.n_actuators)}
+        kept_edges = [
+            e for e in circuit.edges
+            if e.source in valid_endpoints and e.target in valid_endpoints
+        ]
+
+        if not any(e.target.startswith("act:") for e in kept_edges):
+            return None
+
+        # 2. Forward BFS from sensors to guarantee at least one closed-loop sensor -> ... -> actuator path
+        fwd_adj: Dict[str, List[str]] = {}
+        for e in kept_edges:
+            fwd_adj.setdefault(e.source, []).append(e.target)
+
+        visited_fwd = set(self.sensors)
+        f_queue = list(self.sensors)
+        while f_queue:
+            curr = f_queue.pop()
+            for nxt in fwd_adj.get(curr, []):
+                if nxt not in visited_fwd:
+                    visited_fwd.add(nxt)
+                    f_queue.append(nxt)
+
+        if not any(ep.startswith("act:") for ep in visited_fwd):
+            return None
+
+        return ControllerCircuit(nodes=kept_nodes, edges=kept_edges)
+
+    def _random_node(self, node_id: str, family: Optional[str] = None) -> ControllerNode:
+        chosen = family if family is not None else str(self.rng.choice(self.allowed_families))
+        if chosen == "srna":
             return ControllerNode(
                 id=node_id,
                 family="srna",
@@ -731,68 +850,82 @@ class CircuitMutator:
         existing_pairs = {(e.source, e.target) for e in existing}
 
         n_lo, n_hi = self.lib.hill_n_bounds
-        for _ in range(30):
+        for _ in range(50):
             src = str(self.rng.choice(possible_sources))
             dst = str(self.rng.choice(possible_targets))
-            if src == dst or (src, dst) in existing_pairs:
+            if (src, dst) in existing_pairs:
                 continue
-            if not self.lib.direct_sensor_actuation and (src in self.sensors) and dst.startswith("act:"):
+            mode = self._sample_edge_mode(src, dst, nodes)
+            if not self._is_valid_edge(src, dst, mode, nodes):
                 continue
             scale = self._source_scale(src, nodes)
             k_half = float(scale * (10.0 ** self.rng.uniform(-1.0, 0.3)))
             return RegulatoryEdge(
                 source=src,
                 target=dst,
-                mode=str(self.rng.choice(["activate", "repress"])),
+                mode=mode,
                 k_half=max(k_half, 1.0),
                 hill_n=float(self.rng.uniform(n_lo, n_hi)),
             )
         return None
 
     def random_circuit(self) -> ControllerCircuit:
-        if not self.allowed_families:
-            n_nodes = 0
-        else:
-            min_nodes = 0 if self.lib.direct_sensor_actuation else 1
-            max_init = max(min_nodes, min(2, self.lib.max_nodes))
-            n_nodes = int(self.rng.integers(min_nodes, max_init + 1))
+        for _ in range(20):
+            if not self.allowed_families:
+                n_nodes = 0
+            else:
+                min_nodes = 0 if self.lib.direct_sensor_actuation else 1
+                max_init = max(min_nodes, min(2, self.lib.max_nodes))
+                n_nodes = int(self.rng.integers(min_nodes, max_init + 1))
 
-        nodes = [self._random_node(f"C{i}") for i in range(n_nodes)]
-        edges: List[RegulatoryEdge] = []
-        n_lo, n_hi = self.lib.hill_n_bounds
+            nodes: List[ControllerNode] = []
+            for i in range(n_nodes):
+                if i == n_nodes - 1 and self.actuator_compatible_families:
+                    fam = str(self.rng.choice(self.actuator_compatible_families))
+                    nodes.append(self._random_node(f"C{i}", family=fam))
+                else:
+                    nodes.append(self._random_node(f"C{i}"))
 
-        for n in nodes:
-            src = str(self.rng.choice(self.sensors))
-            scale = self._source_scale(src, nodes)
+            edges: List[RegulatoryEdge] = []
+            n_lo, n_hi = self.lib.hill_n_bounds
+
+            for n in nodes:
+                src = str(self.rng.choice(self.sensors))
+                scale = self._source_scale(src, nodes)
+                edges.append(
+                    RegulatoryEdge(
+                        source=src,
+                        target=n.id,
+                        mode=str(self.rng.choice(["activate", "repress"])),
+                        k_half=max(float(scale * self.rng.uniform(0.15, 0.85)), 1.0),
+                        hill_n=float(self.rng.uniform(n_lo, n_hi)),
+                    )
+                )
+
+            act_src = nodes[-1].id if nodes else str(self.rng.choice(self.sensors))
+            compat_acts = self._compatible_actuators(act_src, nodes)
+            act_idx = int(self.rng.choice(compat_acts))
+            scale = self._source_scale(act_src, nodes)
             edges.append(
                 RegulatoryEdge(
-                    source=src,
-                    target=n.id,
-                    mode=str(self.rng.choice(["activate", "repress"])),
+                    source=act_src,
+                    target=f"act:{act_idx}",
+                    mode="activate",
                     k_half=max(float(scale * self.rng.uniform(0.15, 0.85)), 1.0),
                     hill_n=float(self.rng.uniform(n_lo, n_hi)),
                 )
             )
 
-        act_src = nodes[-1].id if nodes else str(self.rng.choice(self.sensors))
-        act_idx = int(self.rng.integers(0, self.n_actuators))
-        scale = self._source_scale(act_src, nodes)
-        edges.append(
-            RegulatoryEdge(
-                source=act_src,
-                target=f"act:{act_idx}",
-                mode="activate",
-                k_half=max(float(scale * self.rng.uniform(0.15, 0.85)), 1.0),
-                hill_n=float(self.rng.uniform(n_lo, n_hi)),
-            )
-        )
+            if len(edges) < self.lib.max_edges and self.rng.random() < 0.65:
+                extra = self._random_edge(nodes, edges)
+                if extra is not None:
+                    edges.append(extra)
 
-        if len(edges) < self.lib.max_edges and self.rng.random() < 0.65:
-            extra = self._random_edge(nodes, edges)
-            if extra is not None:
-                edges.append(extra)
+            pruned = self.prune_dead_nodes(ControllerCircuit(nodes=nodes, edges=edges))
+            if pruned is not None:
+                return pruned
 
-        return ControllerCircuit(nodes=nodes, edges=edges)
+        raise RuntimeError("Failed to sample a valid closed-loop circuit matching interface constraints.")
 
     def mutate(self, parent: ControllerCircuit) -> ControllerCircuit:
         child = parent.clone()
@@ -805,7 +938,9 @@ class CircuitMutator:
                 edge.k_half = max(1.0, edge.k_half * float(np.exp(self.rng.normal(0.0, 0.35))))
                 edge.hill_n = float(np.clip(edge.hill_n + self.rng.normal(0.0, 0.30), n_lo, n_hi))
                 if self.rng.random() < 0.15:
-                    edge.mode = "repress" if edge.mode == "activate" else "activate"
+                    new_mode = "repress" if edge.mode == "activate" else "activate"
+                    if self._is_valid_edge(edge.source, edge.target, new_mode, child.nodes):
+                        edge.mode = new_mode
             if child.nodes and self.rng.random() < 0.65:
                 node = child.nodes[int(self.rng.integers(0, len(child.nodes)))]
                 node.alpha_max = float(np.clip(node.alpha_max * np.exp(self.rng.normal(0.0, 0.30)), 5.0, 1200.0))
@@ -838,15 +973,39 @@ class CircuitMutator:
             used_ids = {n.id for n in child.nodes}
             new_id = next(f"C{k}" for k in range(10) if f"C{k}" not in used_ids)
             new_node = self._random_node(new_id)
+            other_node_ids = [n.id for n in child.nodes]
             child.nodes.append(new_node)
-            in_edge = self._random_edge(child.nodes, child.edges)
-            if in_edge is not None:
-                in_edge.target = new_id
-                child.edges.append(in_edge)
-            out_edge = self._random_edge(child.nodes, child.edges)
-            if out_edge is not None:
-                out_edge.source = new_id
-                child.edges.append(out_edge)
+
+            in_sources = self.sensors + other_node_ids
+            in_src = str(self.rng.choice(in_sources))
+            in_mode = self._sample_edge_mode(in_src, new_id, child.nodes)
+            if self._is_valid_edge(in_src, new_id, in_mode, child.nodes):
+                in_scale = self._source_scale(in_src, child.nodes)
+                child.edges.append(
+                    RegulatoryEdge(
+                        source=in_src,
+                        target=new_id,
+                        mode=in_mode,
+                        k_half=max(float(in_scale * (10.0 ** self.rng.uniform(-1.0, 0.3))), 1.0),
+                        hill_n=float(self.rng.uniform(n_lo, n_hi)),
+                    )
+                )
+
+            compat_acts = [f"act:{a}" for a in self._compatible_actuators(new_id, child.nodes)]
+            out_targets = [nid for nid in other_node_ids if self._is_valid_edge(new_id, nid, self._sample_edge_mode(new_id, nid, child.nodes), child.nodes)] + compat_acts
+            if out_targets:
+                out_dst = str(self.rng.choice(out_targets))
+                out_mode = self._sample_edge_mode(new_id, out_dst, child.nodes)
+                out_scale = self._source_scale(new_id, child.nodes)
+                child.edges.append(
+                    RegulatoryEdge(
+                        source=new_id,
+                        target=out_dst,
+                        mode=out_mode,
+                        k_half=max(float(out_scale * (10.0 ** self.rng.uniform(-1.0, 0.3))), 1.0),
+                        hill_n=float(self.rng.uniform(n_lo, n_hi)),
+                    )
+                )
 
         elif child.nodes:
             can_prune = len(child.nodes) > 1 or self.lib.direct_sensor_actuation
@@ -854,31 +1013,61 @@ class CircuitMutator:
                 idx = int(self.rng.integers(0, len(child.nodes)))
                 old_id = child.nodes[idx].id
                 old_fam = child.nodes[idx].family
-                replacement = self._random_node(old_id)
-                while replacement.family == old_fam:
-                    replacement = self._random_node(old_id)
-                child.nodes[idx] = replacement
+                other_fams = [f for f in self.allowed_families if f != old_fam]
+                new_fam = str(self.rng.choice(other_fams))
+                child.nodes[idx] = self._random_node(old_id, family=new_fam)
+
+                compat_acts = self._compatible_actuators(old_id, child.nodes)
+                kept_edges: List[RegulatoryEdge] = []
+                used_act_targets: set = set()
+                for e in child.edges:
+                    if e.source == old_id and e.target.startswith("act:"):
+                        if self._is_valid_edge(e.source, e.target, e.mode, child.nodes):
+                            kept_edges.append(e)
+                            used_act_targets.add(e.target)
+                        else:
+                            free_acts = [a for a in compat_acts if f"act:{a}" not in used_act_targets]
+                            if free_acts:
+                                e.target = f"act:{int(self.rng.choice(free_acts))}"
+                                e.mode = "activate"
+                                kept_edges.append(e)
+                                used_act_targets.add(e.target)
+                    elif self._is_valid_edge(e.source, e.target, e.mode, child.nodes):
+                        kept_edges.append(e)
+                    elif e.source == old_id and not e.target.startswith("act:"):
+                        flipped = "repress" if e.mode == "activate" else "activate"
+                        if self._is_valid_edge(e.source, e.target, flipped, child.nodes):
+                            e.mode = flipped
+                            kept_edges.append(e)
+                child.edges = kept_edges
+
             elif can_prune:
                 victim = child.nodes.pop(int(self.rng.integers(0, len(child.nodes))))
                 child.edges = [
                     e for e in child.edges if e.source != victim.id and e.target != victim.id
                 ]
                 if not any(e.target.startswith("act:") for e in child.edges):
-                    src = child.nodes[0].id if child.nodes else str(self.rng.choice(self.sensors))
-                    scale = self._source_scale(src, child.nodes)
-                    child.edges.append(
-                        RegulatoryEdge(
-                            source=src,
-                            target="act:0",
-                            mode="activate",
-                            k_half=max(float(scale * 0.4), 1.0),
-                            hill_n=float(self.rng.uniform(n_lo, n_hi)),
+                    valid_sources = [
+                        n.id for n in child.nodes if self._compatible_actuators(n.id, child.nodes)
+                    ]
+                    if not valid_sources and self.lib.direct_sensor_actuation:
+                        valid_sources = list(self.sensors)
+                    if valid_sources:
+                        src = str(self.rng.choice(valid_sources))
+                        act_idx = int(self.rng.choice(self._compatible_actuators(src, child.nodes)))
+                        scale = self._source_scale(src, child.nodes)
+                        child.edges.append(
+                            RegulatoryEdge(
+                                source=src,
+                                target=f"act:{act_idx}",
+                                mode="activate",
+                                k_half=max(float(scale * 0.4), 1.0),
+                                hill_n=float(self.rng.uniform(n_lo, n_hi)),
+                            )
                         )
-                    )
 
-        return child
-
-
+        pruned = self.prune_dead_nodes(child)
+        return pruned if pruned is not None else parent.clone()
 # =============================================================================
 # 5. ISLAND EVOLUTION DRIVER
 # =============================================================================
