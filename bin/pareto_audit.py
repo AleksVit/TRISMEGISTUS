@@ -4,14 +4,17 @@ TRISMEGISTUS — Stage 4: PARETO_PART_AUDIT
 
 1. Aggregates candidate circuits from all evolution islands across Branch A and Branch B.
 2. Maps continuous evolved node/edge parameters onto nearest characterized biological
-   parts in data/igem_parts_library.json (Part Matching / Parameter Quantization).
+   parts in data/igem_parts_library.json (Part Matching / Parameter Quantization),
+   respecting biophysical separation between TF-promoter DNA binding and sRNA-mRNA
+   antisense seed hybridization.
 3. Re-evaluates every part-matched construct on an extended stochastic RSSA ensemble
    (--n-final-cells) with simultaneous host (±20%) and part (±15%) uncertainty.
 4. Extracts the non-dominated 3D Pareto Front across:
      - Objective 1: Tracking & Tail Safety Risk (Corridor + Safety + Ribosome + CVaR_25)
      - Objective 2: Host Metabolic Resource Burden (RNAP + Ribosome load)
      - Objective 3: Genetic Assembly Complexity (Nodes + Edges)
-5. Generates pareto_front_circuits.json and a human-readable pareto_tradeoff_report.md.
+5. Generates pareto_front_circuits.json and a human-readable pareto_tradeoff_report.md
+   with full source/license attribution for every matched part.
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -81,7 +84,9 @@ class PartMatcher:
     def __init__(self, parts_lib: Dict[str, Any]):
         self.srna_parts: List[Dict[str, Any]] = parts_lib.get("srna_parts", [])
         self.protein_parts: List[Dict[str, Any]] = parts_lib.get("protein_parts", [])
-        self.reg_interfaces: List[Dict[str, Any]] = parts_lib.get("regulatory_interfaces", [])
+        fallback_ifaces: List[Dict[str, Any]] = parts_lib.get("regulatory_interfaces", [])
+        self.tf_interfaces: List[Dict[str, Any]] = parts_lib.get("tf_promoter_interfaces", fallback_ifaces)
+        self.srna_interfaces: List[Dict[str, Any]] = parts_lib.get("srna_target_interfaces", fallback_ifaces)
 
     def _match_node(self, node_dict: Dict[str, Any]) -> Tuple[ControllerNode, Dict[str, Any], float]:
         family = node_dict["family"]
@@ -113,6 +118,8 @@ class PartMatcher:
             "family": family,
             "part_id": best_part["part_id"],
             "part_name": best_part["name"],
+            "source_db": best_part.get("source_db", "Curated"),
+            "citation": best_part.get("citation", ""),
             "continuous_tau_min": round(float(node_dict["tau_min"]), 2),
             "matched_tau_min": float(best_part["tau_min"]),
             "continuous_alpha_max": round(float(node_dict["alpha_max"]), 1),
@@ -121,11 +128,18 @@ class PartMatcher:
         return quantized_node, bom_entry, float(best_dist)
 
     def _match_edge(
-        self, edge_dict: Dict[str, Any], n_bounds: Tuple[float, float]
+        self,
+        edge_dict: Dict[str, Any],
+        src_family: str,
+        n_bounds: Tuple[float, float],
     ) -> Tuple[RegulatoryEdge, Dict[str, Any], float]:
-        best_iface = self.reg_interfaces[0]
+        iface_pool = self.srna_interfaces if src_family == "srna" else self.tf_interfaces
+        if not iface_pool:
+            raise ValueError(f"Parts library contains no regulatory interfaces for source family '{src_family}'.")
+
+        best_iface = iface_pool[0]
         best_dist = float("inf")
-        for iface in self.reg_interfaces:
+        for iface in iface_pool:
             d_k = abs(np.log(max(edge_dict["k_half"], 0.1) / max(iface["k_half"], 0.1)))
             d_n = abs(float(edge_dict["hill_n"]) - float(iface["hill_n"])) / 2.0
             dist = 0.7 * d_k + 0.3 * d_n
@@ -143,8 +157,11 @@ class PartMatcher:
         )
         bom_entry = {
             "edge": f"{edge_dict['source']} --({edge_dict['mode']})--> {edge_dict['target']}",
+            "interface_type": "sRNA-mRNA seed" if src_family == "srna" else "TF-promoter/operator",
             "part_id": best_iface["part_id"],
             "part_name": best_iface["name"],
+            "source_db": best_iface.get("source_db", "Curated"),
+            "citation": best_iface.get("citation", ""),
             "continuous_k_half": round(float(edge_dict["k_half"]), 1),
             "matched_k_half": float(best_iface["k_half"]),
             "continuous_hill_n": round(float(edge_dict["hill_n"]), 2),
@@ -158,8 +175,10 @@ class PartMatcher:
         q_nodes: List[ControllerNode] = []
         node_bom: List[Dict[str, Any]] = []
         dists: List[float] = []
+        node_family_map: Dict[str, str] = {}
 
         for nd in circuit_dict["nodes"]:
+            node_family_map[nd["id"]] = nd["family"]
             qn, bom, d = self._match_node(nd)
             q_nodes.append(qn)
             node_bom.append(bom)
@@ -168,7 +187,8 @@ class PartMatcher:
         q_edges: List[RegulatoryEdge] = []
         edge_bom: List[Dict[str, Any]] = []
         for ed in circuit_dict["edges"]:
-            qe, bom, d = self._match_edge(ed, n_bounds)
+            src_family = node_family_map.get(ed["source"], "sensor")
+            qe, bom, d = self._match_edge(ed, src_family, n_bounds)
             q_edges.append(qe)
             edge_bom.append(bom)
             dists.append(d)
@@ -243,6 +263,7 @@ def render_markdown_report(
     total_raw: int,
     total_unique: int,
     pareto_front: List[Dict[str, Any]],
+    parts_lib: Optional[Dict[str, Any]] = None,
 ) -> str:
     lines: List[str] = []
     lines.append(f"# TRISMEGISTUS Pareto Synthesis Report: `{spec.name}`\n")
@@ -280,20 +301,39 @@ def render_markdown_report(
         if bom["nodes"]:
             lines.append("**Regulator Nodes:**\n")
             for nb in bom["nodes"]:
+                src_tag = f" | *Source:* {nb['source_db']}" if nb.get("source_db") else ""
                 lines.append(
                     f"- `{nb['node_id']}` ({nb['family']}): **`{nb['part_id']}`** — {nb['part_name']} "
-                    f"($\\tau = {nb['matched_tau_min']}$ min, $\\alpha_{{\\max}} = {nb['matched_alpha_max']}$ mol/h)\n"
+                    f"($\\tau = {nb['matched_tau_min']}$ min, $\\alpha_{{\\max}} = {nb['matched_alpha_max']}$ mol/h{src_tag})\n"
                 )
         else:
             lines.append("**Regulator Nodes:** Direct sensor-to-actuator wiring (0 intermediate genes)\n")
 
         lines.append("**Regulatory Interfaces:**\n")
         for eb in bom["edges"]:
+            itype = eb.get("interface_type", "Regulatory interface")
+            src_tag = f" | *Source:* {eb['source_db']}" if eb.get("source_db") else ""
             lines.append(
-                f"- `{eb['edge']}`: **`{eb['part_id']}`** — {eb['part_name']} "
-                f"($K_{{1/2}} = {eb['matched_k_half']}$ mol, $n = {eb['matched_hill_n']}$)\n"
+                f"- `{eb['edge']}` [{itype}]: **`{eb['part_id']}`** — {eb['part_name']} "
+                f"($K_{{1/2}} = {eb['matched_k_half']}$ mol, $n = {eb['matched_hill_n']}${src_tag})\n"
             )
         lines.append("\n")
+
+    lines.append("## 3. Biological Parts Data Sources & Attribution\n")
+    data_sources = (parts_lib or {}).get("data_sources", [])
+    if data_sources:
+        for ds in data_sources:
+            lines.append(
+                f"- **{ds['name']}** ({ds.get('license', 'Open access')}): "
+                f"{ds.get('citation', '')} — `{ds.get('url', '')}`\n"
+            )
+    else:
+        lines.append(
+            "- **Cello 2.0 UCF (`CIDARLAB/Cello-UCF`):** MIT License — Nielsen et al., *Science* 352:aac7341 (2016)\n"
+            "- **iGEM Registry of Standard Biological Parts:** CC BY 4.0 — Anderson promoters (`BBa_J231xx`), RBS (`BBa_B003x`), ssrA tags, and standard repressors\n"
+            "- **Marionette Sensor Library:** Meyer et al., *Nat. Chem. Biol.* 15:196–204 (2019)\n"
+            "- **Synthetic sRNA Scaffolds:** Na et al., *Nat. Biotechnol.* 31:170–174 (2013); Kelly et al., *Nucleic Acids Res.* 46:9875–9889 (2018)\n"
+        )
 
     return "".join(lines)
 
@@ -402,6 +442,7 @@ def main() -> int:
         total_raw=len(raw_candidates),
         total_unique=len(audited_records),
         pareto_front=pareto_front,
+        parts_lib=parts_lib,
     )
     Path(args.out_report).write_text(report_md, encoding="utf-8")
 

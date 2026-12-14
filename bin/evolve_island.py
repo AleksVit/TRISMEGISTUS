@@ -670,7 +670,7 @@ class BranchLossEvaluator:
 # =============================================================================
 
 class CircuitMutator:
-    """Generates and mutates valid dual-timescale controller circuits respecting port rules."""
+    """Generates and mutates valid dual-timescale controller circuits respecting biophysical port rules."""
 
     def __init__(self, spec: ProblemSpec, oracle_payload: Dict[str, Any], rng: np.random.Generator):
         self.spec = spec
@@ -724,6 +724,7 @@ class CircuitMutator:
         dst: str,
         edge_mode: str,
         nodes: List[ControllerNode],
+        existing_edges: Optional[List[RegulatoryEdge]] = None,
     ) -> bool:
         node_map = {n.id: n for n in nodes}
         src_node = node_map.get(src)
@@ -733,12 +734,17 @@ class CircuitMutator:
         if src == dst:
             return src_node is not None and src_node.family == "protein"
 
+        # Single-target constraint for sRNAs: one antisense seed sequence binds at most one target mRNA
+        if src_node is not None and src_node.family == "srna" and existing_edges is not None:
+            other_out = sum(1 for e in existing_edges if e.source == src and e.target != dst)
+            if other_out >= 1:
+                return False
+
         # Controller -> Plant actuator port rules
         if dst.startswith("act:"):
             act_idx = int(dst.split(":", 1)[1])
             if act_idx not in self._compatible_actuators(src, nodes):
                 return False
-            # Presence of regulator drives actuator (u=0 when regulator=0)
             if edge_mode != "activate":
                 return False
             return True
@@ -760,7 +766,7 @@ class CircuitMutator:
         return str(self.rng.choice(["activate", "repress"]))
 
     def prune_dead_nodes(self, circuit: ControllerCircuit) -> Optional[ControllerCircuit]:
-        """Removes nodes/branches with no causal path to any actuator and verifies closed-loop connectivity."""
+        """Removes dead branches, enforces sRNA single-target out-degree, and verifies closed-loop path."""
         act_targets = {e.target for e in circuit.edges if e.target.startswith("act:")}
         if not act_targets:
             return None
@@ -789,6 +795,13 @@ class CircuitMutator:
             e for e in circuit.edges
             if e.source in valid_endpoints and e.target in valid_endpoints
         ]
+
+        # Enforce sRNA out-degree <= 1 invariant
+        srna_ids = {n.id for n in kept_nodes if n.family == "srna"}
+        for sid in srna_ids:
+            out_edges = [e for e in kept_edges if e.source == sid]
+            if len(out_edges) > 1:
+                return None
 
         if not any(e.target.startswith("act:") for e in kept_edges):
             return None
@@ -856,7 +869,7 @@ class CircuitMutator:
             if (src, dst) in existing_pairs:
                 continue
             mode = self._sample_edge_mode(src, dst, nodes)
-            if not self._is_valid_edge(src, dst, mode, nodes):
+            if not self._is_valid_edge(src, dst, mode, nodes, existing):
                 continue
             scale = self._source_scale(src, nodes)
             k_half = float(scale * (10.0 ** self.rng.uniform(-1.0, 0.3)))
@@ -870,7 +883,7 @@ class CircuitMutator:
         return None
 
     def random_circuit(self) -> ControllerCircuit:
-        for _ in range(20):
+        for _ in range(25):
             if not self.allowed_families:
                 n_nodes = 0
             else:
@@ -939,7 +952,7 @@ class CircuitMutator:
                 edge.hill_n = float(np.clip(edge.hill_n + self.rng.normal(0.0, 0.30), n_lo, n_hi))
                 if self.rng.random() < 0.15:
                     new_mode = "repress" if edge.mode == "activate" else "activate"
-                    if self._is_valid_edge(edge.source, edge.target, new_mode, child.nodes):
+                    if self._is_valid_edge(edge.source, edge.target, new_mode, child.nodes, child.edges):
                         edge.mode = new_mode
             if child.nodes and self.rng.random() < 0.65:
                 node = child.nodes[int(self.rng.integers(0, len(child.nodes)))]
@@ -976,10 +989,14 @@ class CircuitMutator:
             other_node_ids = [n.id for n in child.nodes]
             child.nodes.append(new_node)
 
-            in_sources = self.sensors + other_node_ids
-            in_src = str(self.rng.choice(in_sources))
-            in_mode = self._sample_edge_mode(in_src, new_id, child.nodes)
-            if self._is_valid_edge(in_src, new_id, in_mode, child.nodes):
+            # Filter incoming sources so an existing sRNA never exceeds 1 outgoing edge
+            valid_in_sources = [
+                s for s in (self.sensors + other_node_ids)
+                if self._is_valid_edge(s, new_id, self._sample_edge_mode(s, new_id, child.nodes), child.nodes, child.edges)
+            ]
+            if valid_in_sources:
+                in_src = str(self.rng.choice(valid_in_sources))
+                in_mode = self._sample_edge_mode(in_src, new_id, child.nodes)
                 in_scale = self._source_scale(in_src, child.nodes)
                 child.edges.append(
                     RegulatoryEdge(
@@ -992,7 +1009,10 @@ class CircuitMutator:
                 )
 
             compat_acts = [f"act:{a}" for a in self._compatible_actuators(new_id, child.nodes)]
-            out_targets = [nid for nid in other_node_ids if self._is_valid_edge(new_id, nid, self._sample_edge_mode(new_id, nid, child.nodes), child.nodes)] + compat_acts
+            out_targets = [
+                nid for nid in other_node_ids
+                if self._is_valid_edge(new_id, nid, self._sample_edge_mode(new_id, nid, child.nodes), child.nodes, child.edges)
+            ] + compat_acts
             if out_targets:
                 out_dst = str(self.rng.choice(out_targets))
                 out_mode = self._sample_edge_mode(new_id, out_dst, child.nodes)
@@ -1039,6 +1059,16 @@ class CircuitMutator:
                         if self._is_valid_edge(e.source, e.target, flipped, child.nodes):
                             e.mode = flipped
                             kept_edges.append(e)
+
+                # If protein -> srna swap left >1 outgoing edges from old_id, retain only 1
+                if new_fam == "srna":
+                    srna_out = [e for e in kept_edges if e.source == old_id]
+                    if len(srna_out) > 1:
+                        chosen_out = srna_out[int(self.rng.integers(0, len(srna_out)))]
+                        kept_edges = [
+                            e for e in kept_edges if e.source != old_id or e is chosen_out
+                        ]
+
                 child.edges = kept_edges
 
             elif can_prune:
@@ -1048,7 +1078,9 @@ class CircuitMutator:
                 ]
                 if not any(e.target.startswith("act:") for e in child.edges):
                     valid_sources = [
-                        n.id for n in child.nodes if self._compatible_actuators(n.id, child.nodes)
+                        n.id for n in child.nodes
+                        if self._compatible_actuators(n.id, child.nodes)
+                        and self._is_valid_edge(n.id, f"act:{self._compatible_actuators(n.id, child.nodes)[0]}", "activate", child.nodes, child.edges)
                     ]
                     if not valid_sources and self.lib.direct_sensor_actuation:
                         valid_sources = list(self.sensors)
