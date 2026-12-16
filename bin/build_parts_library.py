@@ -2,7 +2,8 @@
 """
 TRISMEGISTUS — Characterized Synthetic Biology Parts Library Builder
 
-Compiles an open-source, leak-free library of ~70+ characterized E. coli parts
+Compiles an open-source, leak-free library of ~80+ characterized E. coli parts
+with declarative TF-promoter cognate pairing (`tf_family` <-> `cognate_tf`)
 from independent repositories and peer-reviewed datasets:
   1. CIDARLAB Cello 2.0 User Constraint Files (Eco1C1G1T1, Eco1C2G2T2, Eco2C1G3T1; MIT License)
   2. iGEM Registry of Standard Biological Parts (Anderson promoters, RBS, ssrA tags, BioBricks; CC BY 4.0)
@@ -28,6 +29,18 @@ CELLO_UCF_URLS = [
 RPU_TO_MOLECULES = 40.0
 
 
+def _infer_cello_tf_family(gate_item: Dict[str, Any], gate_name: str) -> List[str]:
+    """Extracts cognate transcription factor family from a Cello 2.0 gate record."""
+    group = str(gate_item.get("group", "")).strip()
+    if group:
+        return [group]
+    if "_" in gate_name:
+        suffix = gate_name.split("_")[-1].strip()
+        if suffix:
+            return [suffix]
+    return ["*"]
+
+
 def fetch_and_parse_all_cello_ucfs() -> List[Dict[str, Any]]:
     """Downloads and parses unique Hill response functions across Cello 2.0 E. coli UCFs."""
     extracted: List[Dict[str, Any]] = []
@@ -35,7 +48,7 @@ def fetch_and_parse_all_cello_ucfs() -> List[Dict[str, Any]]:
 
     for ucf_tag, url in CELLO_UCF_URLS:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "TRISMEGISTUS-PartsBuilder/2.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "TRISMEGISTUS-PartsBuilder/2.1"})
             with urllib.request.urlopen(req, timeout=8) as resp:
                 ucf_entries = json.loads(resp.read().decode("utf-8"))
         except Exception as exc:
@@ -68,11 +81,13 @@ def fetch_and_parse_all_cello_ucfs() -> List[Dict[str, Any]]:
             if {"K", "n", "ymax", "ymin"}.issubset(params.keys()):
                 k_mol = round(max(params["K"] * RPU_TO_MOLECULES, 5.0), 1)
                 hill_n = round(min(max(params["n"], 1.2), 3.8), 2)
+                cognate_tf = _infer_cello_tf_family(item, gate_name)
                 seen_gates.add(gate_name)
                 added_here += 1
                 extracted.append({
                     "part_id": f"Cello_{gate_name}",
                     "name": f"Cello 2.0 Gate {gate_name} (K_half={k_mol} mol, n={hill_n})",
+                    "cognate_tf": cognate_tf,
                     "source_db": f"CIDARLAB/Cello-UCF ({ucf_tag})",
                     "citation": "Nielsen et al., Science 352(6281):aac7341 (2016)",
                     "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -89,7 +104,7 @@ def build_library() -> Dict[str, Any]:
     live_cello_ifaces = fetch_and_parse_all_cello_ucfs()
 
     # =========================================================================
-    # 1. SYNTHETIC sRNA SCAFFOLDS (12 parts, w_tl = 0, tau_min = 2.0 - 8.5 min)
+    # 1. SYNTHETIC sRNA SCAFFOLDS (12 parts, w_tl = 0, tau_min = 2.0 - 8.2 min)
     # =========================================================================
     srna_parts = [
         {
@@ -257,6 +272,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_LitR_B0033_LVA",
             "name": "LitR repressor + very weak RBS BBa_B0033 + fast ssrA-LVA tag",
+            "tf_family": "LitR",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -270,6 +286,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_PhlF_B0032_LVA",
             "name": "PhlF repressor + weak RBS BBa_B0032 + fast ssrA-LVA tag",
+            "tf_family": "PhlF",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016); Andersen et al., AEM 64:2240 (1998)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -283,6 +300,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_C0040_B0032_LVA",
             "name": "TetR repressor + weak RBS BBa_B0032 + fast ssrA-LVA tag",
+            "tf_family": "TetR",
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019); iGEM Part BBa_C0040",
             "doi_or_url": "https://registry.igem.org/parts/bba-c0040",
@@ -296,6 +314,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_VanR_B0032_LVA",
             "name": "VanR repressor + weak RBS BBa_B0032 + fast ssrA-LVA tag",
+            "tf_family": "VanR",
             "source_db": "Marionette (Meyer et al. 2019) + iGEM Registry",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -309,6 +328,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_BetI_B0034_LVA",
             "name": "BetI repressor + strong RBS BBa_B0034 + fast ssrA-LVA tag",
+            "tf_family": "BetI",
             "source_db": "CIDARLAB/Cello-UCF + Marionette 2019",
             "citation": "Nielsen et al., Science 352:aac7341 (2016); Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -322,6 +342,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_CymR_B0034_LVA",
             "name": "CymR repressor + strong RBS BBa_B0034 + fast ssrA-LVA tag",
+            "tf_family": "CymR",
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -335,6 +356,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_IcaRA_B0032_AAV",
             "name": "IcaRA repressor + weak RBS BBa_B0032 + medium ssrA-AAV tag",
+            "tf_family": "IcaRA",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -348,6 +370,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_QacR_B0032_AAV",
             "name": "QacR repressor + weak RBS BBa_B0032 + medium ssrA-AAV tag",
+            "tf_family": "QacR",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -361,6 +384,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_TtgR_B0030_AAV",
             "name": "TtgR repressor + medium RBS BBa_B0030 + medium ssrA-AAV tag",
+            "tf_family": "TtgR",
             "source_db": "Marionette (Meyer et al. 2019) + iGEM Registry",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -374,6 +398,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_C0012_B0034_AAV",
             "name": "LacI repressor + strong RBS BBa_B0034 + medium ssrA-AAV tag",
+            "tf_family": "LacI",
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019); iGEM Part BBa_C0012",
             "doi_or_url": "https://registry.igem.org/parts/bba-c0012",
@@ -387,6 +412,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_SrpR_B0034_AAV",
             "name": "SrpR repressor + strong RBS BBa_B0034 + medium ssrA-AAV tag",
+            "tf_family": "SrpR",
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -400,6 +426,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_SalR_B0034_AAV",
             "name": "SalR activator + strong RBS BBa_B0034 + medium ssrA-AAV tag",
+            "tf_family": "SalR",
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -413,6 +440,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_C0062_B0032_AAV",
             "name": "LuxR activator + weak RBS BBa_B0032 + medium ssrA-AAV tag",
+            "tf_family": "LuxR",
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "iGEM Part BBa_C0062; Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://registry.igem.org/parts/bba-c0062",
@@ -426,6 +454,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_AmeR_B0032_ASV",
             "name": "AmeR repressor + weak RBS BBa_B0032 + slow ssrA-ASV tag",
+            "tf_family": "AmeR",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -439,6 +468,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_AmtR_B0034_ASV",
             "name": "AmtR repressor + strong RBS BBa_B0034 + slow ssrA-ASV tag",
+            "tf_family": "AmtR",
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -452,6 +482,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_C0080_B0034_ASV",
             "name": "AraC regulator + strong RBS BBa_B0034 + slow ssrA-ASV tag",
+            "tf_family": "AraC",
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "iGEM Part BBa_C0080; Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://registry.igem.org/parts/bba-c0080",
@@ -465,6 +496,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_CinR_B0034_ASV",
             "name": "CinR activator + strong RBS BBa_B0034 + slow ssrA-ASV tag",
+            "tf_family": "CinR",
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -478,6 +510,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_C0051_B0034_ASV",
             "name": "Lambda cI repressor + strong RBS BBa_B0034 + slow ssrA-ASV tag",
+            "tf_family": "cI",
             "source_db": "iGEM Registry + CIDARLAB/Cello-UCF",
             "citation": "iGEM Part BBa_C0051; Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://registry.igem.org/parts/bba-c0051",
@@ -491,6 +524,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_BM3R1_B0034_ASV",
             "name": "BM3R1 repressor + strong RBS BBa_B0034 + slow ssrA-ASV tag",
+            "tf_family": "BM3R1",
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -504,6 +538,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_RhlR_B0034_DAS4",
             "name": "RhlR activator + strong RBS BBa_B0034 + slow ssrA-DAS+4 tag",
+            "tf_family": "RhlR",
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -517,6 +552,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_NahR_B0034_DAS4",
             "name": "NahR activator + strong RBS BBa_B0034 + slow ssrA-DAS+4 tag",
+            "tf_family": "NahR",
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -530,6 +566,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_PsrA_B0034_untagged",
             "name": "PsrA repressor + strong RBS BBa_B0034 (dilution-limited turnover)",
+            "tf_family": "PsrA",
             "source_db": "CIDARLAB/Cello-UCF + iGEM Registry",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -543,12 +580,13 @@ def build_library() -> Dict[str, Any]:
     ]
 
     # =========================================================================
-    # 3A. TF-PROMOTER / DNA OPERATOR INTERFACES (Strict zero-leakage catalog)
+    # 3A. TF-PROMOTER / DNA OPERATOR INTERFACES (Cognate-tagged catalog)
     # =========================================================================
     curated_tf_interfaces = [
         {
             "part_id": "Cello_pPhlF_P1",
             "name": "pPhlF cognate promoter (ultra-high affinity, K_half=14 mol, n=3.4)",
+            "cognate_tf": ["PhlF"],
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -557,8 +595,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 3.4,
         },
         {
+            "part_id": "Cello_pLitR_L1",
+            "name": "pLitR cognate promoter (high affinity, K_half=18 mol, n=2.0)",
+            "cognate_tf": ["LitR"],
+            "source_db": "CIDARLAB/Cello-UCF",
+            "citation": "Nielsen et al., Science 352:aac7341 (2016)",
+            "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
+            "license": "MIT",
+            "k_half": 18.0,
+            "hill_n": 2.0,
+        },
+        {
             "part_id": "BBa_R0051_pLambda_OR12",
             "name": "Lambda pR cooperative operator OR1/OR2 (K_half=20 mol, n=3.1)",
+            "cognate_tf": ["cI"],
             "source_db": "iGEM Registry",
             "citation": "iGEM Part BBa_R0051 (Ptashne / Elowitz & Leibler, Nature 2000)",
             "doi_or_url": "https://registry.igem.org/parts/bba-r0051",
@@ -569,6 +619,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_pSrpR_S1",
             "name": "pSrpR cognate promoter (sharp response, K_half=28 mol, n=2.9)",
+            "cognate_tf": ["SrpR"],
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -577,8 +628,31 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 2.9,
         },
         {
+            "part_id": "Cello_pIcaRA_I1",
+            "name": "pIcaRA cognate promoter (K_half=32 mol, n=2.3)",
+            "cognate_tf": ["IcaRA"],
+            "source_db": "CIDARLAB/Cello-UCF",
+            "citation": "Nielsen et al., Science 352:aac7341 (2016)",
+            "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
+            "license": "MIT",
+            "k_half": 32.0,
+            "hill_n": 2.3,
+        },
+        {
+            "part_id": "Cello_pBM3R1_B1",
+            "name": "pBM3R1 cognate promoter (K_half=36 mol, n=2.6)",
+            "cognate_tf": ["BM3R1"],
+            "source_db": "CIDARLAB/Cello-UCF",
+            "citation": "Nielsen et al., Science 352:aac7341 (2016)",
+            "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
+            "license": "MIT",
+            "k_half": 36.0,
+            "hill_n": 2.6,
+        },
+        {
             "part_id": "BBa_R0011_pLac_O1_tandem",
             "name": "pLacO1 tandem operator promoter (K_half=40 mol, n=2.3)",
+            "cognate_tf": ["LacI"],
             "source_db": "iGEM Registry",
             "citation": "iGEM Part BBa_R0011 (Lutz & Bujard, Nucleic Acids Res. 1997)",
             "doi_or_url": "https://registry.igem.org/parts/bba-r0011",
@@ -587,8 +661,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 2.3,
         },
         {
+            "part_id": "Marionette_pCymRC",
+            "name": "pCymRC cognate promoter (K_half=45 mol, n=2.2)",
+            "cognate_tf": ["CymR"],
+            "source_db": "Marionette (Meyer et al. 2019)",
+            "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
+            "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
+            "license": "Public scientific data",
+            "k_half": 45.0,
+            "hill_n": 2.2,
+        },
+        {
             "part_id": "BBa_R0040_pTet_tandem",
             "name": "pTet tandem tetO1/tetO2 promoter (K_half=55 mol, n=2.5)",
+            "cognate_tf": ["TetR"],
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "iGEM Part BBa_R0040; Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://registry.igem.org/parts/bba-r0040",
@@ -597,8 +683,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 2.5,
         },
         {
+            "part_id": "Marionette_pTtg",
+            "name": "pTtg cognate promoter (K_half=65 mol, n=2.0)",
+            "cognate_tf": ["TtgR"],
+            "source_db": "Marionette (Meyer et al. 2019)",
+            "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
+            "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
+            "license": "Public scientific data",
+            "k_half": 65.0,
+            "hill_n": 2.0,
+        },
+        {
             "part_id": "Marionette_pVan_V1",
             "name": "pVanCC engineered promoter (K_half=72 mol, n=2.1)",
+            "cognate_tf": ["VanR"],
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -607,8 +705,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 2.1,
         },
         {
+            "part_id": "Cello_pPsrA_R1",
+            "name": "pPsrA cognate promoter (K_half=82 mol, n=2.4)",
+            "cognate_tf": ["PsrA"],
+            "source_db": "CIDARLAB/Cello-UCF",
+            "citation": "Nielsen et al., Science 352:aac7341 (2016)",
+            "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
+            "license": "MIT",
+            "k_half": 82.0,
+            "hill_n": 2.4,
+        },
+        {
             "part_id": "Cello_pBetI_E1",
             "name": "pBetI cognate promoter (K_half=95 mol, n=2.4)",
+            "cognate_tf": ["BetI"],
             "source_db": "CIDARLAB/Cello-UCF + Marionette 2019",
             "citation": "Nielsen et al., Science 352:aac7341 (2016); Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -617,8 +727,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 2.4,
         },
         {
+            "part_id": "Cello_pAmeR_F1",
+            "name": "pAmeR cognate promoter (K_half=110 mol, n=2.1)",
+            "cognate_tf": ["AmeR"],
+            "source_db": "CIDARLAB/Cello-UCF",
+            "citation": "Nielsen et al., Science 352:aac7341 (2016)",
+            "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
+            "license": "MIT",
+            "k_half": 110.0,
+            "hill_n": 2.1,
+        },
+        {
             "part_id": "BBa_R0010_pLac_single",
             "name": "pLacUV5 single operator promoter (graded, K_half=140 mol, n=1.6)",
+            "cognate_tf": ["LacI"],
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "iGEM Part BBa_R0010; Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://registry.igem.org/parts/bba-r0010",
@@ -627,8 +749,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 1.6,
         },
         {
+            "part_id": "Marionette_pCin",
+            "name": "pCin cognate promoter (K_half=160 mol, n=2.2)",
+            "cognate_tf": ["CinR"],
+            "source_db": "Marionette (Meyer et al. 2019)",
+            "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
+            "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
+            "license": "Public scientific data",
+            "k_half": 160.0,
+            "hill_n": 2.2,
+        },
+        {
             "part_id": "BBa_R0062_pLux_wildtype",
             "name": "pLuxR wild-type lux-box promoter (K_half=185 mol, n=1.9)",
+            "cognate_tf": ["LuxR"],
             "source_db": "iGEM Registry",
             "citation": "iGEM Part BBa_R0062",
             "doi_or_url": "https://registry.igem.org/parts/bba-r0062",
@@ -637,8 +771,20 @@ def build_library() -> Dict[str, Any]:
             "hill_n": 1.9,
         },
         {
+            "part_id": "Marionette_pRhl",
+            "name": "pRhl cognate promoter (K_half=210 mol, n=1.9)",
+            "cognate_tf": ["RhlR"],
+            "source_db": "Marionette (Meyer et al. 2019)",
+            "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
+            "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
+            "license": "Public scientific data",
+            "k_half": 210.0,
+            "hill_n": 1.9,
+        },
+        {
             "part_id": "Cello_pQacR_Q1",
             "name": "pQacR cognate promoter (K_half=240 mol, n=2.2)",
+            "cognate_tf": ["QacR"],
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -649,6 +795,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_I0500_pBAD_wildtype",
             "name": "pBAD AraC-regulated promoter (K_half=310 mol, n=2.0)",
+            "cognate_tf": ["AraC"],
             "source_db": "iGEM Registry + Marionette 2019",
             "citation": "iGEM Part BBa_I0500; Meyer et al., Nat. Chem. Biol. 15:196 (2019)",
             "doi_or_url": "https://registry.igem.org/parts/bba-i0500",
@@ -659,6 +806,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "BBa_K1150001_pECF_Rhodius",
             "name": "Orthogonal ECF sigma-factor promoter (K_half=380 mol, n=2.2)",
+            "cognate_tf": ["ECF"],
             "source_db": "iGEM Registry + Rhodius et al. 2013",
             "citation": "Rhodius et al., Mol. Syst. Biol. 9:702 (2013); iGEM Part BBa_K1150001",
             "doi_or_url": "https://doi.org/10.1038/msb.2013.58",
@@ -669,6 +817,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Cello_pAmtR_A1_att",
             "name": "Attenuated pAmtR promoter variant (K_half=560 mol, n=1.8)",
+            "cognate_tf": ["AmtR"],
             "source_db": "CIDARLAB/Cello-UCF",
             "citation": "Nielsen et al., Science 352:aac7341 (2016)",
             "doi_or_url": "https://github.com/CIDARLAB/Cello-UCF",
@@ -679,6 +828,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_pSal_weak",
             "name": "Attenuated pSalTTC promoter variant (K_half=850 mol, n=1.7)",
+            "cognate_tf": ["SalR", "NahR"],
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -689,6 +839,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Marionette_pLux_weak",
             "name": "Weakened pLuxR operator site (high threshold, K_half=1300 mol, n=1.5)",
+            "cognate_tf": ["LuxR"],
             "source_db": "Marionette (Meyer et al. 2019)",
             "citation": "Meyer et al., Nat. Chem. Biol. 15:196-204 (2019)",
             "doi_or_url": "https://doi.org/10.1038/s41589-018-0168-3",
@@ -699,6 +850,7 @@ def build_library() -> Dict[str, Any]:
         {
             "part_id": "Decoy_pTet_sink",
             "name": "Promoter + plasmid operator decoy array (K_half=3200 mol, n=2.1)",
+            "cognate_tf": ["TetR"],
             "source_db": "Lee et al. 2016 / CIDARLAB/Cello-UCF",
             "citation": "Lee et al., Mol. Syst. Biol. 12:872 (2016)",
             "doi_or_url": "https://doi.org/10.15252/msb.20156747",
@@ -708,11 +860,14 @@ def build_library() -> Dict[str, Any]:
         },
     ]
 
-    # Merge live Cello 2.0 UCF gates using 2D (log K, hill_n) proximity check
+    # Merge live Cello 2.0 UCF gates using (cognate_tf, log K, hill_n) proximity check
+    # so orthogonal promoters from distinct TF families are never deduplicated against each other.
     tf_promoter_interfaces = list(curated_tf_interfaces)
     for gate in live_cello_ifaces:
+        gate_fam = set(gate.get("cognate_tf", []))
         too_close = any(
-            abs(gate["k_half"] - ex["k_half"]) / max(ex["k_half"], 1.0) < 0.06
+            set(ex.get("cognate_tf", [])) == gate_fam
+            and abs(gate["k_half"] - ex["k_half"]) / max(ex["k_half"], 1.0) < 0.06
             and abs(gate["hill_n"] - ex["hill_n"]) < 0.15
             for ex in tf_promoter_interfaces
         )
@@ -847,9 +1002,9 @@ def build_library() -> Dict[str, Any]:
     ]
 
     return {
-        "library_version": "2026.3-Cello-iGEM-Marionette-Expanded",
+        "library_version": "2026.4-Cello-iGEM-Marionette-Cognate",
         "description": (
-            "Expanded open-source E. coli genetic parts library compiled from Cello 2.0 UCFs, "
+            "Cognate-tagged open-source E. coli genetic parts library compiled from Cello 2.0 UCFs, "
             "iGEM Registry BioBricks, Marionette sensors, Rhodius ECF promoters, and Na/Kelly sRNA scaffolds."
         ),
         "data_sources": [

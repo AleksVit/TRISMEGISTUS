@@ -36,6 +36,11 @@ def parse_args() -> argparse.Namespace:
         description="Validate ProblemSpec YAML and compute Open-Loop baseline."
     )
     parser.add_argument("--config", required=True, help="Path to system YAML config.")
+    parser.add_argument(
+        "--parts",
+        default=None,
+        help="Optional parts library JSON to resolve controller part_id.",
+    )  # <--- ДОБАВЛЕНО
     parser.add_argument("--n-cells", type=int, default=64, help="Number of RSSA cells for Open-Loop.")
     parser.add_argument("--grid-points", type=int, default=144, help="Number of evaluation time grid points.")
     parser.add_argument("--seed", type=int, default=42, help="Random seed for RSSA ensemble.")
@@ -48,7 +53,7 @@ def main() -> int:
     args = parse_args()
 
     try:
-        spec = load_and_validate_spec(args.config)
+        spec = load_and_validate_spec(args.config, base_parts_lib=args.parts)  
     except SpecValidationError as exc:
         print(f"[SPEC VALIDATION ERROR] {exc}", file=sys.stderr)
         return 1

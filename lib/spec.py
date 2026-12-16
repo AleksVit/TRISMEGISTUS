@@ -4,7 +4,9 @@ TRISMEGISTUS — Module 1: ProblemSpec Parser & Structural Auditor.
 Handles YAML loading, AST-safe formula compilation (for reaction rates,
 observables, analytical references, and logical gates), CSV reference
 interpolation, strict input/output port constraints, optional sRNA gating,
-stoichiometry construction, and Lin's structural controllability check.
+stoichiometry construction, Lin's structural controllability check,
+design modes (synthesize / scaffold / retune / evaluate), and parts-library
+constraints (pairing_mode, extra_parts_lib, pin_parts, exclude_parts).
 """
 
 from __future__ import annotations
@@ -77,6 +79,10 @@ ALLOWED_AST_NODES = (
     ast.Or,
     ast.Not,
 )
+
+VALID_DESIGN_MODES = ("synthesize", "scaffold", "retune", "evaluate")
+VALID_LOCK_LEVELS = ("none", "topology", "all")
+VALID_PAIRING_MODES = ("prefer", "strict", "off")
 
 
 class SpecValidationError(ValueError):
@@ -175,6 +181,39 @@ class ActuatorSpec:
 
 
 @dataclass
+class ControllerNodeSpec:
+    id: str
+    family: Optional[str] = None      # 'srna' | 'protein' (can be inferred from part_id)
+    tau_min: Optional[float] = None
+    alpha_0: Optional[float] = None
+    alpha_max: Optional[float] = None
+    w_tx: Optional[float] = None
+    w_tl: Optional[float] = None
+    part_id: Optional[str] = None
+    tf_family: Optional[str] = None
+    lock: str = "topology"            # 'none' | 'topology' | 'all'
+
+
+@dataclass
+class ControllerEdgeSpec:
+    source: str
+    target: str
+    mode: str = "activate"            # 'activate' | 'repress'
+    k_half: Optional[float] = None
+    hill_n: Optional[float] = None
+    part_id: Optional[str] = None
+    lock: str = "topology"            # 'none' | 'topology' | 'all'
+
+
+@dataclass
+class ControllerSeedSpec:
+    nodes: List[ControllerNodeSpec] = field(default_factory=list)
+    edges: List[ControllerEdgeSpec] = field(default_factory=list)
+    from_json: Optional[str] = None
+    select_rank: int = 1
+
+
+@dataclass
 class LibrarySpec:
     allow_srna: bool = True
     allow_proteins: bool = True
@@ -183,6 +222,10 @@ class LibrarySpec:
     max_edges: int = 5
     hill_n_bounds: Tuple[float, float] = (1.2, 3.8)
     ctrl_param_uncertainty: float = 0.15
+    pairing_mode: str = "prefer"      # 'prefer' | 'strict' | 'off'
+    extra_parts_lib: List[str] = field(default_factory=list)
+    pin_parts: Dict[str, str] = field(default_factory=dict)
+    exclude_parts: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -191,6 +234,8 @@ class InterfaceSpec:
     actuators: List[ActuatorSpec]
     library: LibrarySpec
     forbidden_sensors: List[str] = field(default_factory=list)
+    design_mode: str = "synthesize"   # 'synthesize' | 'scaffold' | 'retune' | 'evaluate'
+    controller: Optional[ControllerSeedSpec] = None
 
 
 @dataclass
@@ -262,15 +307,34 @@ class ProblemSpec:
         species = [SpeciesSpec(**s) for s in data["species"]]
         reactions = [ReactionSpec(**r) for r in data["reactions"]]
         actuators = [ActuatorSpec(**a) for a in data["interface"]["actuators"]]
+
         lib_raw = dict(data["interface"]["library"])
         lib_raw["hill_n_bounds"] = tuple(lib_raw["hill_n_bounds"])
+        lib_raw.setdefault("pairing_mode", "prefer")
+        lib_raw.setdefault("extra_parts_lib", [])
+        lib_raw.setdefault("pin_parts", {})
+        lib_raw.setdefault("exclude_parts", [])
         library = LibrarySpec(**lib_raw)
+
+        ctrl_raw = data["interface"].get("controller")
+        controller_seed: Optional[ControllerSeedSpec] = None
+        if ctrl_raw is not None:
+            controller_seed = ControllerSeedSpec(
+                nodes=[ControllerNodeSpec(**n) for n in ctrl_raw.get("nodes", [])],
+                edges=[ControllerEdgeSpec(**e) for e in ctrl_raw.get("edges", [])],
+                from_json=ctrl_raw.get("from_json"),
+                select_rank=int(ctrl_raw.get("select_rank", 1)),
+            )
+
         interface = InterfaceSpec(
             sensors=list(data["interface"]["sensors"]),
             actuators=actuators,
             library=library,
             forbidden_sensors=list(data["interface"].get("forbidden_sensors", [])),
+            design_mode=str(data["interface"].get("design_mode", "synthesize")),
+            controller=controller_seed,
         )
+
         targets: List[TargetSpec] = []
         for t_raw in data["objective"]["targets"]:
             ref = ReferenceSpec(**t_raw["reference"])
@@ -309,7 +373,7 @@ class ProblemSpec:
 
 
 # =============================================================================
-# 3. YAML LOADER, CSV TABLE READER & STRUCTURAL CONTROLLABILITY AUDIT
+# 3. YAML LOADER, CSV TABLE READER, CONTROLLER SEED & CONTROLLABILITY AUDIT
 # =============================================================================
 
 def _load_csv_reference(csv_path: Path, t_horizon: float) -> Tuple[List[float], List[float]]:
@@ -346,6 +410,213 @@ def _load_csv_reference(csv_path: Path, t_horizon: float) -> Tuple[List[float], 
             f"Reference CSV {csv_path} range [{t_vals[0]}, {t_vals[-1]}] must cover [0, {t_horizon}]."
         )
     return t_vals, y_vals
+
+
+def _resolve_optional_path(raw_path: str, base_dir: Path) -> Path:
+    p = Path(raw_path)
+    if p.is_absolute():
+        return p
+    rel = (base_dir / p).resolve()
+    if rel.exists():
+        return rel
+    return p.resolve()
+
+
+def _load_circuit_from_json(
+    json_path: Path, select_rank: int, design_mode: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    if not json_path.exists():
+        raise SpecValidationError(f"controller.from_json file not found: {json_path}")
+
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    keep_parts = design_mode != "retune"
+
+    # Case 1: pareto_front_circuits.json
+    if "pareto_front" in payload:
+        front = payload["pareto_front"]
+        entry = next((r for r in front if int(r.get("pareto_rank", -1)) == select_rank), None)
+        if entry is None:
+            raise SpecValidationError(
+                f"pareto_rank={select_rank} not found in {json_path} "
+                f"(available: {[r.get('pareto_rank') for r in front]})."
+            )
+        circ = entry.get("quantized_circuit") or entry.get("continuous_circuit")
+        bom = entry.get("bill_of_materials", {})
+        bom_node_pids = {b["node_id"]: b.get("part_id") for b in bom.get("nodes", [])}
+        bom_edge_pids = {b["edge"]: b.get("part_id") for b in bom.get("edges", [])}
+
+        nodes: List[Dict[str, Any]] = []
+        for nd in circ.get("nodes", []):
+            item = dict(nd)
+            if keep_parts:
+                item.setdefault("part_id", bom_node_pids.get(nd["id"]))
+            else:
+                item["part_id"] = None
+            nodes.append(item)
+
+        edges: List[Dict[str, Any]] = []
+        for ed in circ.get("edges", []):
+            item = dict(ed)
+            label = f"{ed['source']} --({ed['mode']})--> {ed['target']}"
+            if keep_parts:
+                item.setdefault("part_id", bom_edge_pids.get(label))
+            else:
+                item["part_id"] = None
+            edges.append(item)
+        return nodes, edges
+
+    # Case 2: candidates_*.json
+    if "candidates" in payload:
+        cands = payload["candidates"]
+        idx = select_rank - 1
+        if not (0 <= idx < len(cands)):
+            raise SpecValidationError(f"select_rank={select_rank} out of range for {json_path}.")
+        circ = cands[idx]["circuit"]
+        return [dict(n) for n in circ.get("nodes", [])], [dict(e) for e in circ.get("edges", [])]
+
+    # Case 3: direct circuit JSON {"nodes": [...], "edges": [...]}
+    if "nodes" in payload or "edges" in payload:
+        return [dict(n) for n in payload.get("nodes", [])], [dict(e) for e in payload.get("edges", [])]
+
+    raise SpecValidationError(f"Unrecognized controller JSON format in {json_path}.")
+
+
+def _parse_controller_seed(
+    ctrl_raw: Optional[Dict[str, Any]],
+    design_mode: str,
+    sensors: List[str],
+    active_actuators: List[ActuatorSpec],
+    yaml_dir: Path,
+    parts_lib: Optional[Dict[str, Any]] = None,
+) -> Optional[ControllerSeedSpec]:
+    if not ctrl_raw:
+        if design_mode in ("retune", "evaluate"):
+            raise SpecValidationError(
+                f"interface.design_mode='{design_mode}' requires an 'interface.controller' block."
+            )
+        return None
+
+    default_lock = "all" if design_mode == "evaluate" else "topology"
+    raw_nodes: List[Dict[str, Any]] = []
+    raw_edges: List[Dict[str, Any]] = []
+
+    from_json_raw = ctrl_raw.get("from_json")
+    select_rank = int(ctrl_raw.get("select_rank", 1))
+    from_json_resolved: Optional[str] = None
+
+    if from_json_raw:
+        json_path = _resolve_optional_path(str(from_json_raw), yaml_dir)
+        from_json_resolved = str(json_path)
+        raw_nodes, raw_edges = _load_circuit_from_json(json_path, select_rank, design_mode)
+
+    # Inline YAML nodes/edges override or extend JSON-loaded seed
+    if ctrl_raw.get("nodes"):
+        node_idx = {n["id"]: i for i, n in enumerate(raw_nodes)}
+        for nd in ctrl_raw["nodes"]:
+            nd_copy = dict(nd)
+            if nd_copy["id"] in node_idx:
+                raw_nodes[node_idx[nd_copy["id"]]].update(nd_copy)
+            else:
+                raw_nodes.append(nd_copy)
+
+    if ctrl_raw.get("edges"):
+        edge_idx = {(e["source"], e["target"]): i for i, e in enumerate(raw_edges)}
+        for ed in ctrl_raw["edges"]:
+            ed_copy = dict(ed)
+            key = (ed_copy["source"], ed_copy["target"])
+            if key in edge_idx:
+                raw_edges[edge_idx[key]].update(ed_copy)
+            else:
+                raw_edges.append(ed_copy)
+
+    # Resolve part_id parameters if parts_lib is available
+    if parts_lib is not None:
+        from lib.parts_lib import PartsCatalog
+        catalog = PartsCatalog(parts_lib)
+        resolved = catalog.resolve_controller_spec({"nodes": raw_nodes, "edges": raw_edges})
+        raw_nodes = resolved["nodes"]
+        raw_edges = resolved["edges"]
+
+    nodes: List[ControllerNodeSpec] = []
+    seen_node_ids: Set[str] = set()
+    for nd in raw_nodes:
+        nid = str(nd["id"]).strip()
+        if nid in seen_node_ids:
+            raise SpecValidationError(f"Duplicate controller node id '{nid}'.")
+        seen_node_ids.add(nid)
+
+        lock = str(nd.get("lock", default_lock)).strip()
+        if lock not in VALID_LOCK_LEVELS:
+            raise SpecValidationError(f"Invalid lock='{lock}' on node '{nid}'. Expected {VALID_LOCK_LEVELS}.")
+
+        fam = nd.get("family")
+        if fam is not None and fam not in ("srna", "protein"):
+            raise SpecValidationError(f"Invalid family='{fam}' on node '{nid}'. Expected 'srna' or 'protein'.")
+
+        nodes.append(
+            ControllerNodeSpec(
+                id=nid,
+                family=fam,
+                tau_min=float(nd["tau_min"]) if nd.get("tau_min") is not None else None,
+                alpha_0=float(nd["alpha_0"]) if nd.get("alpha_0") is not None else None,
+                alpha_max=float(nd["alpha_max"]) if nd.get("alpha_max") is not None else None,
+                w_tx=float(nd["w_tx"]) if nd.get("w_tx") is not None else None,
+                w_tl=float(nd["w_tl"]) if nd.get("w_tl") is not None else None,
+                part_id=str(nd["part_id"]) if nd.get("part_id") else None,
+                tf_family=str(nd["tf_family"]) if nd.get("tf_family") else None,
+                lock=lock,
+            )
+        )
+
+    valid_sources = set(sensors) | seen_node_ids
+    valid_act_targets = {f"act:{i}" for i in range(len(active_actuators))}
+    valid_targets = seen_node_ids | valid_act_targets
+
+    edges: List[ControllerEdgeSpec] = []
+    for ed in raw_edges:
+        src = str(ed["source"]).strip()
+        dst = str(ed["target"]).strip()
+        mode = str(ed.get("mode", "activate")).strip()
+        lock = str(ed.get("lock", default_lock)).strip()
+
+        if src not in valid_sources:
+            raise SpecValidationError(
+                f"Controller edge '{src} -> {dst}' references unknown source '{src}'. "
+                f"Valid sources: {sorted(valid_sources)}"
+            )
+        if dst not in valid_targets:
+            raise SpecValidationError(
+                f"Controller edge '{src} -> {dst}' references unknown target '{dst}'. "
+                f"Valid targets: {sorted(valid_targets)}"
+            )
+        if mode not in ("activate", "repress"):
+            raise SpecValidationError(f"Invalid edge mode '{mode}' on '{src} -> {dst}'.")
+        if lock not in VALID_LOCK_LEVELS:
+            raise SpecValidationError(f"Invalid lock='{lock}' on edge '{src} -> {dst}'.")
+
+        edges.append(
+            ControllerEdgeSpec(
+                source=src,
+                target=dst,
+                mode=mode,
+                k_half=float(ed["k_half"]) if ed.get("k_half") is not None else None,
+                hill_n=float(ed["hill_n"]) if ed.get("hill_n") is not None else None,
+                part_id=str(ed["part_id"]) if ed.get("part_id") else None,
+                lock=lock,
+            )
+        )
+
+    if design_mode in ("retune", "evaluate") and not any(e.target.startswith("act:") for e in edges):
+        raise SpecValidationError(
+            f"interface.design_mode='{design_mode}' requires at least one edge targeting an actuator ('act:0', ...)."
+        )
+
+    return ControllerSeedSpec(
+        nodes=nodes,
+        edges=edges,
+        from_json=from_json_resolved,
+        select_rank=select_rank,
+    )
 
 
 def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
@@ -410,6 +681,7 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
 
     return {
         "lin_controllable": True,
+        "design_mode": spec.interface.design_mode,
         "allowed_sensors": list(spec.interface.sensors),
         "forbidden_sensors": list(spec.interface.forbidden_sensors),
         "active_actuators": [
@@ -421,7 +693,10 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
     }
 
 
-def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
+def load_and_validate_spec(
+    yaml_path: str | Path,
+    base_parts_lib: Optional[str | Path] = None,
+) -> ProblemSpec:
     path = Path(yaml_path).resolve()
     if not path.exists():
         raise SpecValidationError(f"Spec YAML file not found: {path}")
@@ -431,7 +706,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         raise SpecValidationError("Top-level YAML structure must be a mapping.")
 
     # 1. Host
-    h_raw = raw.get("host", {})
+    h_raw = raw.get("host") or {}
     host = HostSpec(
         mu_max=float(h_raw["mu_max"]),
         v_cell_fL=float(h_raw.get("v_cell_fL", 1.0)),
@@ -464,7 +739,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         raise SpecValidationError("At least one species must be defined.")
 
     # 3. Parameters
-    parameters = {str(k): float(v) for k, v in raw.get("parameters", {}).items()}
+    parameters = {str(k): float(v) for k, v in (raw.get("parameters") or {}).items()}
     builtin_vars = {"t", "phi_tx", "phi_tl", "mu"}
     if host.spatial_field is not None:
         builtin_vars.update({"x", "y"})
@@ -482,8 +757,8 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
             raise SpecValidationError(f"Duplicate reaction id '{rid}'.")
         seen_rxns.add(rid)
 
-        reactants = {str(k): int(v) for k, v in r_raw.get("reactants", {}).items()}
-        products = {str(k): int(v) for k, v in r_raw.get("products", {}).items()}
+        reactants = {str(k): int(v) for k, v in (r_raw.get("reactants") or {}).items()}
+        products = {str(k): int(v) for k, v in (r_raw.get("products") or {}).items()}
         for sp_name in set(reactants.keys()) | set(products.keys()):
             if sp_name not in sp_idx:
                 raise SpecValidationError(f"Reaction '{rid}' references unknown species '{sp_name}'.")
@@ -515,7 +790,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
     ]
 
     # 5. Interface & Port Restrictions
-    iface_raw = raw.get("interface", {})
+    iface_raw = raw.get("interface") or {}
     sensors = [str(s) for s in iface_raw.get("sensors", [])]
     forbidden_sensors = [str(s) for s in iface_raw.get("forbidden_sensors", [])]
 
@@ -547,8 +822,28 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
     if not actuators:
         raise SpecValidationError("At least one actuator must be specified in interface.actuators.")
 
-    lib_raw = iface_raw.get("library", {})
+    design_mode = str(iface_raw.get("design_mode", "synthesize")).strip()
+    if design_mode not in VALID_DESIGN_MODES:
+        raise SpecValidationError(
+            f"Invalid interface.design_mode '{design_mode}'. Expected one of {VALID_DESIGN_MODES}."
+        )
+
+    lib_raw = iface_raw.get("library") or {}
     n_bounds = lib_raw.get("hill_n_bounds", [1.2, 3.8])
+    pairing_mode = str(lib_raw.get("pairing_mode", "prefer")).strip()
+    if pairing_mode not in VALID_PAIRING_MODES:
+        raise SpecValidationError(
+            f"Invalid interface.library.pairing_mode '{pairing_mode}'. Expected one of {VALID_PAIRING_MODES}."
+        )
+
+    raw_extra = lib_raw.get("extra_parts_lib")
+    if not raw_extra:
+        extra_libs: List[str] = []
+    elif isinstance(raw_extra, str):
+        extra_libs = [str(_resolve_optional_path(raw_extra, path.parent))]
+    else:
+        extra_libs = [str(_resolve_optional_path(str(p), path.parent)) for p in raw_extra if p]
+
     library = LibrarySpec(
         allow_srna=bool(lib_raw.get("allow_srna", True)),
         allow_proteins=bool(lib_raw.get("allow_proteins", True)),
@@ -557,6 +852,10 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         max_edges=int(lib_raw.get("max_edges", 5)),
         hill_n_bounds=(float(n_bounds[0]), float(n_bounds[1])),
         ctrl_param_uncertainty=float(lib_raw.get("ctrl_param_uncertainty", 0.15)),
+        pairing_mode=pairing_mode,
+        extra_parts_lib=extra_libs,
+        pin_parts={str(k): str(v) for k, v in (lib_raw.get("pin_parts") or {}).items()},
+        exclude_parts=[str(x) for x in (lib_raw.get("exclude_parts") or [])],
     )
 
     if not library.allow_srna and not library.allow_proteins and not library.direct_sensor_actuation:
@@ -565,15 +864,51 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
             "direct_sensor_actuation must be true."
         )
 
+    loaded_parts_lib: Optional[Dict[str, Any]] = None
+    if base_parts_lib is not None:
+        from lib.parts_lib import load_parts_library
+        loaded_parts_lib = load_parts_library(base_parts_lib, extra_paths=library.extra_parts_lib)
+
+    active_acts_preview = [
+        a for a in actuators
+        if a.enabled and not (a.mode == "srna_degrade" and not library.allow_srna)
+    ]
+    controller_seed = _parse_controller_seed(
+        ctrl_raw=iface_raw.get("controller"),
+        design_mode=design_mode,
+        sensors=sensors,
+        active_actuators=active_acts_preview,
+        yaml_dir=path.parent,
+        parts_lib=loaded_parts_lib,
+    )
+
+    if controller_seed is not None:
+        if design_mode in ("retune", "evaluate"):
+            library.max_nodes = max(library.max_nodes, len(controller_seed.nodes))
+            library.max_edges = max(library.max_edges, len(controller_seed.edges))
+        else:
+            if len(controller_seed.nodes) > library.max_nodes:
+                raise SpecValidationError(
+                    f"Scaffold controller has {len(controller_seed.nodes)} nodes, "
+                    f"exceeding library.max_nodes={library.max_nodes}."
+                )
+            if len(controller_seed.edges) > library.max_edges:
+                raise SpecValidationError(
+                    f"Scaffold controller has {len(controller_seed.edges)} edges, "
+                    f"exceeding library.max_edges={library.max_edges}."
+                )
+
     interface = InterfaceSpec(
         sensors=sensors,
         actuators=actuators,
         library=library,
         forbidden_sensors=forbidden_sensors,
+        design_mode=design_mode,
+        controller=controller_seed,
     )
 
     # 6. Objective
-    obj_raw = raw.get("objective", {})
+    obj_raw = raw.get("objective") or {}
     t_horizon_min = float(obj_raw["t_horizon_min"])
     if t_horizon_min <= 0.0:
         raise SpecValidationError("objective.t_horizon_min must be > 0.")
@@ -624,7 +959,7 @@ def load_and_validate_spec(yaml_path: str | Path) -> ProblemSpec:
         raise SpecValidationError("At least one target must be defined in objective.targets.")
 
     safety_ceilings: Dict[str, float] = {}
-    for sp_name, ceil_val in obj_raw.get("safety_ceilings", {}).items():
+    for sp_name, ceil_val in (obj_raw.get("safety_ceilings") or {}).items():
         if sp_name not in seen_species:
             raise SpecValidationError(f"Safety ceiling references unknown species '{sp_name}'.")
         val = float(ceil_val)

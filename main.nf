@@ -6,6 +6,7 @@ process VALIDATE_AND_OPENLOOP {
 
     input:
     path spec_file
+    path parts_lib
 
     output:
     path "validated_spec.json", emit: spec
@@ -15,6 +16,7 @@ process VALIDATE_AND_OPENLOOP {
     """
     validate_spec.py \\
         --config ${spec_file} \\
+        --parts ${parts_lib} \\
         --n-cells ${params.openloop_cells} \\
         --grid-points ${params.grid_points} \\
         --out-spec validated_spec.json \\
@@ -77,12 +79,10 @@ process PARETO_PART_AUDIT {
     publishDir "${params.outdir}/04_pareto_results", mode: 'copy'
 
     input:
-    path spec
+    tuple path(spec), path(oracle), path(corridors), path(all_candidates)
     path baseline
-    path oracle
-    path corridors
     path parts_lib
-    path all_candidates
+    path extra_parts
 
     output:
     path "pareto_front_circuits.json"
@@ -90,13 +90,18 @@ process PARETO_PART_AUDIT {
     path "figures/*.png"
 
     script:
+    def cand_flag    = all_candidates ? "--candidates ${all_candidates}" : ""
+    def extra_flag   = extra_parts ? "--extra-parts ${extra_parts}" : ""
+    def pairing_flag = params.pairing_mode ? "--pairing-mode ${params.pairing_mode}" : ""
     """
     pareto_audit.py \\
         --spec ${spec} \\
         --oracle ${oracle} \\
         --corridors ${corridors} \\
         --parts ${parts_lib} \\
-        --candidates ${all_candidates} \\
+        ${extra_flag} \\
+        ${pairing_flag} \\
+        ${cand_flag} \\
         --n-final-cells ${params.n_final_cells} \\
         --plant-uncertainty ${params.plant_uncertainty} \\
         --ctrl-uncertainty ${params.ctrl_uncertainty} \\
@@ -116,30 +121,49 @@ process PARETO_PART_AUDIT {
 
 workflow {
     spec_ch  = Channel.fromPath(params.config, checkIfExists: true)
-    parts_ch = Channel.fromPath(params.parts_lib, checkIfExists: true)
+    parts_ch = Channel.fromPath(params.parts_lib, checkIfExists: true).first()
+    extra_parts_ch = params.extra_parts
+        ? Channel.fromPath(
+            params.extra_parts.toString().split(',').collect { it.trim() },
+            checkIfExists: true
+          ).collect()
+        : Channel.value([])
 
-    VALIDATE_AND_OPENLOOP(spec_ch)
+    VALIDATE_AND_OPENLOOP(spec_ch, parts_ch)
     ORACLE_AND_NOISE_FLOOR(VALIDATE_AND_OPENLOOP.out.spec, VALIDATE_AND_OPENLOOP.out.baseline)
+
+    // Skip EVOLVE_ISLAND automatically when design_mode == 'evaluate'
+    oracle_branched = ORACLE_AND_NOISE_FLOOR.out.oracle_bundle.branch { spec, oracle, corridors ->
+        def parsed = new groovy.json.JsonSlurper().parseText(spec.text)
+        def mode   = parsed?.interface?.design_mode ?: 'synthesize'
+        evaluate: mode == 'evaluate'
+        evolve:   true
+    }
 
     branches_ch = Channel.of('branch_a_low_burden', 'branch_b_strict_noise')
     islands_ch  = Channel.of(1..params.n_islands)
 
-    evolve_tasks_ch = ORACLE_AND_NOISE_FLOOR.out.oracle_bundle
+    evolve_tasks_ch = oracle_branched.evolve
         .combine(branches_ch)
         .combine(islands_ch)
 
     EVOLVE_ISLAND(evolve_tasks_ch)
 
-    ORACLE_AND_NOISE_FLOOR.out.oracle_bundle.map { it[0] }.set { spec_ready }
-    ORACLE_AND_NOISE_FLOOR.out.oracle_bundle.map { it[1] }.set { oracle_ready }
-    ORACLE_AND_NOISE_FLOOR.out.oracle_bundle.map { it[2] }.set { corridors_ready }
+    evolve_audit_ch = oracle_branched.evolve
+        .combine(EVOLVE_ISLAND.out.candidates.collect())
+        .map { items ->
+            tuple(items[0], items[1], items[2], items.drop(3))
+        }
+
+    evaluate_audit_ch = oracle_branched.evaluate
+        .map { spec, oracle, corridors -> tuple(spec, oracle, corridors, []) }
+
+    audit_inputs_ch = evolve_audit_ch.mix(evaluate_audit_ch)
 
     PARETO_PART_AUDIT(
-        spec_ready,
+        audit_inputs_ch,
         VALIDATE_AND_OPENLOOP.out.baseline,
-        oracle_ready,
-        corridors_ready,
         parts_ch,
-        EVOLVE_ISLAND.out.candidates.collect()
+        extra_parts_ch
     )
 }
