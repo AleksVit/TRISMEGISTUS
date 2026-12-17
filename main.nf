@@ -42,6 +42,7 @@ process ORACLE_AND_NOISE_FLOOR {
         --baseline ${baseline} \\
         --n-cells ${params.oracle_cells} \\
         --n-knots ${params.oracle_knots} \\
+        --corridor-center ${params.corridor_center} \\
         --out-oracle oracle_profile.json \\
         --out-corridors calibrated_corridors.json
     """
