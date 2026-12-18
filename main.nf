@@ -48,61 +48,99 @@ process ORACLE_AND_NOISE_FLOOR {
     """
 }
 
-process EVOLVE_ISLAND {
-    tag "${branch}_island_${island_id}"
-    publishDir "${params.outdir}/03_evolution/${branch}", mode: 'copy'
+process TRAIN_SUPERGRAPH {
+    tag "supergraph_${params.supergraph_profile}"
+    publishDir "${params.outdir}/03_supergraph", mode: 'copy'
 
     input:
-    tuple path(spec), path(oracle), path(corridors), val(branch), val(island_id)
+    tuple path(spec), path(oracle), path(corridors)
 
     output:
-    path "candidates_${branch}_island_${island_id}.json", emit: candidates
+    tuple path(spec), path(oracle), path(corridors), path("supergraph_candidates.json"), emit: candidates_bundle
+    path "supergraph_report.md", emit: report
 
     script:
+    def oracle_tgt_flag = params.use_oracle_target ? "--use-oracle-target" : ""
+    def max_port_flag   = params.max_portfolios ? "--max-portfolios ${params.max_portfolios}" : ""
     """
-    evolve_island.py \\
+    train_supergraph.py \\
         --spec ${spec} \\
         --oracle ${oracle} \\
-        --corridors ${corridors} \\
-        --branch ${branch} \\
-        --seed ${island_id} \\
-        --sa-steps ${params.sa_steps} \\
-        --k-scout ${params.k_scout} \\
-        --k-audit ${params.k_audit} \\
-        --plant-uncertainty ${params.plant_uncertainty} \\
-        --ctrl-uncertainty ${params.ctrl_uncertainty} \\
-        --out candidates_${branch}_island_${island_id}.json
+        ${oracle_tgt_flag} \\
+        --grid-points ${params.grid_points} \\
+        --profile ${params.supergraph_profile} \\
+        --activate-gain ${params.activate_gain} \\
+        --srna-deg-rate ${params.srna_deg_rate} \\
+        --top-k ${params.supergraph_top_k} \\
+        ${max_port_flag} \\
+        --out-candidates supergraph_candidates.json \\
+        --out-report supergraph_report.md
+    """
+}
+
+process DENOISE_CONTROLLER {
+    tag "intrinsic_denoise"
+    publishDir "${params.outdir}/04_denoising", mode: 'copy'
+
+    input:
+    tuple path(spec), path(oracle), path(corridors), path(s3_candidates)
+
+    output:
+    tuple path(spec), path(oracle), path(corridors), path("denoised_candidates.json"), emit: denoised_bundle
+    path "denoising_report.md", emit: report
+
+    script:
+    def skip_lna_flag = params.skip_lna ? "--no-lna" : ""
+    def skip_all_flag = params.skip_denoising ? "--skip-denoising" : ""
+    """
+    denoise_controller.py \\
+        --spec ${spec} \\
+        --candidates ${s3_candidates} \\
+        --oracle ${oracle} \\
+        --top-k ${params.denoise_top_k} \\
+        --lna-steps ${params.lna_steps} \\
+        --crn-cells ${params.crn_cells} \\
+        --val-cells ${params.val_cells} \\
+        --trssa-evals ${params.trssa_evals} \\
+        ${skip_lna_flag} \\
+        ${skip_all_flag} \\
+        --out-denoised denoised_candidates.json \\
+        --out-report denoising_report.md
     """
 }
 
 process PARETO_PART_AUDIT {
     tag "pareto_final"
-    publishDir "${params.outdir}/04_pareto_results", mode: 'copy'
+    publishDir "${params.outdir}/05_pareto_results", mode: 'copy'
 
     input:
-    tuple path(spec), path(oracle), path(corridors), path(all_candidates)
+    tuple path(spec), path(oracle), path(corridors), path(denoised_json)
     path baseline
     path parts_lib
     path extra_parts
 
     output:
-    path "pareto_front_circuits.json"
-    path "pareto_tradeoff_report.md"
-    path "figures/*.png"
+    path "pareto_front_circuits.json", emit: pareto_json
+    path "pareto_tradeoff_report.md", emit: report
+    path "figures/*.png", emit: figures
 
     script:
-    def cand_flag    = all_candidates ? "--candidates ${all_candidates}" : ""
-    def extra_flag   = extra_parts ? "--extra-parts ${extra_parts}" : ""
+    def denoised_flag = denoised_json ? "--denoised ${denoised_json}" : ""
+    def extra_list = (extra_parts instanceof Collection)
+        ? extra_parts.findAll { it }
+        : (extra_parts ? [extra_parts] : [])
+    def extra_flag = extra_list
+        ? "--extra-parts ${extra_list.collect { "'${it}'" }.join(' ')}"
+        : ""
     def pairing_flag = params.pairing_mode ? "--pairing-mode ${params.pairing_mode}" : ""
     """
     pareto_audit.py \\
         --spec ${spec} \\
         --oracle ${oracle} \\
-        --corridors ${corridors} \\
         --parts ${parts_lib} \\
         ${extra_flag} \\
         ${pairing_flag} \\
-        ${cand_flag} \\
+        ${denoised_flag} \\
         --n-final-cells ${params.n_final_cells} \\
         --plant-uncertainty ${params.plant_uncertainty} \\
         --ctrl-uncertainty ${params.ctrl_uncertainty} \\
@@ -123,17 +161,17 @@ process PARETO_PART_AUDIT {
 workflow {
     spec_ch  = Channel.fromPath(params.config, checkIfExists: true)
     parts_ch = Channel.fromPath(params.parts_lib, checkIfExists: true).first()
-    extra_parts_ch = params.extra_parts
-        ? Channel.fromPath(
-            params.extra_parts.toString().split(',').collect { it.trim() },
-            checkIfExists: true
-          ).collect()
+    def extra_list = params.extra_parts
+        ? params.extra_parts.toString().split(',').collect { it.trim() }.findAll { it }
+        : []
+    extra_parts_ch = extra_list
+        ? Channel.fromPath(extra_list, checkIfExists: true).collect()
         : Channel.value([])
 
     VALIDATE_AND_OPENLOOP(spec_ch, parts_ch)
     ORACLE_AND_NOISE_FLOOR(VALIDATE_AND_OPENLOOP.out.spec, VALIDATE_AND_OPENLOOP.out.baseline)
 
-    // Skip EVOLVE_ISLAND automatically when design_mode == 'evaluate'
+    // Skip Stage 3-4 automatically when design_mode == 'evaluate'
     oracle_branched = ORACLE_AND_NOISE_FLOOR.out.oracle_bundle.branch { spec, oracle, corridors ->
         def parsed = new groovy.json.JsonSlurper().parseText(spec.text)
         def mode   = parsed?.interface?.design_mode ?: 'synthesize'
@@ -141,29 +179,17 @@ workflow {
         evolve:   true
     }
 
-    branches_ch = Channel.of('branch_a_low_burden', 'branch_b_strict_noise')
-    islands_ch  = Channel.of(1..params.n_islands)
-
-    evolve_tasks_ch = oracle_branched.evolve
-        .combine(branches_ch)
-        .combine(islands_ch)
-
-    EVOLVE_ISLAND(evolve_tasks_ch)
-
-    evolve_audit_ch = oracle_branched.evolve
-        .combine(EVOLVE_ISLAND.out.candidates.collect())
-        .map { items ->
-            tuple(items[0], items[1], items[2], items.drop(3))
-        }
+    TRAIN_SUPERGRAPH(oracle_branched.evolve)
+    DENOISE_CONTROLLER(TRAIN_SUPERGRAPH.out.candidates_bundle)
 
     evaluate_audit_ch = oracle_branched.evaluate
         .map { spec, oracle, corridors -> tuple(spec, oracle, corridors, []) }
 
-    audit_inputs_ch = evolve_audit_ch.mix(evaluate_audit_ch)
+    audit_inputs_ch = DENOISE_CONTROLLER.out.denoised_bundle.mix(evaluate_audit_ch)
 
     PARETO_PART_AUDIT(
         audit_inputs_ch,
-        VALIDATE_AND_OPENLOOP.out.baseline,
+        VALIDATE_AND_OPENLOOP.out.baseline.first(),
         parts_ch,
         extra_parts_ch
     )

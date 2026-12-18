@@ -18,7 +18,7 @@ from lib.spec import ProblemSpec, SafeFormula
 
 
 # =============================================================================
-# 1. OBSERVABLES & COMPLEXITY HELPERS
+# 1. OBSERVABLES, QUANTILE BANDS & COMPLEXITY HELPERS
 # =============================================================================
 
 def evaluate_observables(
@@ -38,6 +38,7 @@ def evaluate_observables(
     Returns:
       dict mapping target_name -> ndarray of shape (n_cells, n_grid)
     """
+    t_arr = np.asarray(t_grid_min, dtype=np.float64)
     n_cells, n_grid, _ = species.shape
     sp_idx = spec.species_index()
     allowed = (
@@ -49,7 +50,7 @@ def evaluate_observables(
     env: Dict[str, Any] = dict(spec.parameters)
     for name, idx in sp_idx.items():
         env[name] = species[:, :, idx]
-    env["t"] = np.broadcast_to(t_grid_min[None, :], (n_cells, n_grid))
+    env["t"] = np.broadcast_to(t_arr[None, :], (n_cells, n_grid))
     env["phi_tx"] = phi_tx
     env["phi_tl"] = phi_tl
     env["mu"] = mu_per_h
@@ -60,17 +61,47 @@ def evaluate_observables(
         val = np.asarray(obs_formula.evaluate(env), dtype=np.float64)
         if val.ndim == 0:
             val = np.full((n_cells, n_grid), float(val), dtype=np.float64)
+        elif val.shape != (n_cells, n_grid):
+            val = np.broadcast_to(val, (n_cells, n_grid)).astype(np.float64, copy=True)
         observables[tgt.name] = val
     return observables
 
 
+def compute_quantile_bands(
+    spec: ProblemSpec,
+    t_grid_min: np.ndarray,
+    species: np.ndarray,
+    phi_tx: np.ndarray,
+    phi_tl: np.ndarray,
+    mu_per_h: np.ndarray,
+) -> Dict[str, Dict[str, List[float]]]:
+    """Computes p05/p25/p50/p75/p95 + mean/std quantile bands for all targets."""
+    obs_map = evaluate_observables(spec, t_grid_min, species, phi_tx, phi_tl, mu_per_h)
+    bands: Dict[str, Dict[str, List[float]]] = {}
+    for name, arr in obs_map.items():
+        bands[name] = {
+            "mean": np.mean(arr, axis=0).tolist(),
+            "std": np.std(arr, axis=0).tolist(),
+            "p05": np.percentile(arr, 5, axis=0).tolist(),
+            "p25": np.percentile(arr, 25, axis=0).tolist(),
+            "p50": np.percentile(arr, 50, axis=0).tolist(),
+            "p75": np.percentile(arr, 75, axis=0).tolist(),
+            "p95": np.percentile(arr, 95, axis=0).tolist(),
+        }
+    return bands
+
+
 def compute_complexity(circuit_dict: Optional[Dict[str, Any]]) -> Dict[str, int]:
-    """Counts nodes, edges, and sequestration reactions for a controller dict."""
+    """Counts nodes, edges, and active sequestration reactions for a controller dict."""
     if not circuit_dict:
         return {"n_nodes": 0, "n_edges": 0, "n_seq": 0, "total": 0}
     n_nodes = len(circuit_dict.get("nodes") or [])
     n_edges = len(circuit_dict.get("edges") or [])
-    n_seq = len(circuit_dict.get("sequestration") or [])
+    n_seq = sum(
+        1
+        for s in (circuit_dict.get("sequestration") or [])
+        if float(s.get("k_seq") if s.get("k_seq") is not None else 1.0) > 0.0
+    )
     return {
         "n_nodes": int(n_nodes),
         "n_edges": int(n_edges),
@@ -103,7 +134,10 @@ def compute_excess_noise_curve(
         max(0, sigma_ctrl(t) - sigma_plant(t)) / (sigma_plant(t) + eps)
     """
     eps = max(float(eps_rel) * max(float(ref_scale), 0.0), 1e-6)
-    excess = np.maximum(0.0, np.asarray(ctrl_std, dtype=np.float64) - np.asarray(plant_std, dtype=np.float64))
+    excess = np.maximum(
+        0.0,
+        np.asarray(ctrl_std, dtype=np.float64) - np.asarray(plant_std, dtype=np.float64),
+    )
     return excess / (np.asarray(plant_std, dtype=np.float64) + eps)
 
 
@@ -204,6 +238,7 @@ def compute_cell_features(
     Extracts per-cell dynamical features to distinguish stochastic phase jitter
     from genuine functional failure (non-responders, stuck-high, bimodality).
     """
+    t_arr = np.asarray(t_grid_min, dtype=np.float64)
     n_cells, _ = obs.shape
     ref_arr = np.asarray(y_ref, dtype=np.float64)
     ref_min = float(np.min(ref_arr))
@@ -215,6 +250,29 @@ def compute_cell_features(
         and (float(ref_arr[-1]) < ref_min + 0.35 * ref_swing)
         and (int(np.argmax(ref_arr)) < len(ref_arr) - 1)
     )
+
+    if n_cells == 0:
+        out_empty: Dict[str, Any] = {
+            "is_dynamic_target": bool(is_dynamic),
+            "is_returning_target": bool(is_returning),
+            "ref_swing": float(ref_swing),
+            "cell_swing_mean": 0.0,
+            "cell_swing_std": 0.0,
+            "cell_peak_amp_mean": 0.0,
+            "cell_integral_rel_err_mean": 0.0,
+            "cell_integral_rel_err_p95": 0.0,
+            "non_responder_frac": 0.0,
+            "stuck_high_frac": 0.0,
+            "peak_time_mean_min": None,
+            "peak_time_jitter_std_min": None,
+            "bimodality_coeff": 0.0,
+            "bimodality_time_min": float(t_arr[0]) if t_arr.size else 0.0,
+            "bimodal_flag": False,
+        }
+        if include_arrays:
+            out_empty["_cell_integral_rel_err"] = np.zeros(0, dtype=np.float64)
+            out_empty["_cell_mse_norm"] = np.zeros(0, dtype=np.float64)
+        return out_empty
 
     cell_abs_rel_err = np.mean(np.abs(obs - ref_arr[None, :]) / ref_scale, axis=1)
     cell_mse_norm = np.mean(((obs - ref_arr[None, :]) / ref_scale) ** 2, axis=1)
@@ -228,7 +286,7 @@ def compute_cell_features(
 
     if is_returning:
         stuck_high_frac = float(np.mean(obs[:, -1] > ref_min + 0.55 * ref_swing))
-        peak_times = t_grid_min[np.argmax(obs, axis=1)]
+        peak_times = t_arr[np.argmax(obs, axis=1)]
         peak_time_jitter_std_min: Optional[float] = float(np.std(peak_times))
         peak_time_mean_min: Optional[float] = float(np.mean(peak_times))
     else:
@@ -257,7 +315,7 @@ def compute_cell_features(
         "peak_time_mean_min": peak_time_mean_min,
         "peak_time_jitter_std_min": peak_time_jitter_std_min,
         "bimodality_coeff": bc,
-        "bimodality_time_min": float(t_grid_min[t_var_max]),
+        "bimodality_time_min": float(t_arr[t_var_max]),
         "bimodal_flag": is_bimodal,
     }
     if include_arrays:
@@ -391,10 +449,11 @@ def score_circuit_ensemble(
     adding tracking_mse_norm, excess_noise_vs_oracle, burden_mean, cell_features,
     cell_failure, complexity, and pareto_vector.
     """
+    t_arr = np.asarray(t_grid_min, dtype=np.float64)
     n_cells, _, _ = species.shape
     sp_idx = spec.species_index()
     weights = _normalized_target_weights(spec)
-    observables = evaluate_observables(spec, t_grid_min, species, phi_tx, phi_tl, mu_per_h)
+    observables = evaluate_observables(spec, t_arr, species, phi_tx, phi_tl, mu_per_h)
 
     target_metrics: Dict[str, Any] = {}
     per_target_features: Dict[str, Dict[str, Any]] = {}
@@ -428,7 +487,7 @@ def score_circuit_ensemble(
         noise_norm = float(np.mean(obs_std / ref_scale))
 
         cell_feat = compute_cell_features(
-            obs_val, track_ref, t_grid_min, ref_scale, include_arrays=True
+            obs_val, track_ref, t_arr, ref_scale, include_arrays=True
         )
         weighted_cell_rel_err += w * cell_feat.pop("_cell_integral_rel_err")
         cell_feat.pop("_cell_mse_norm")
@@ -469,13 +528,14 @@ def score_circuit_ensemble(
     for sp_name, ceil_val in spec.objective.safety_ceilings.items():
         idx = sp_idx[sp_name]
         vals = species[:, :, idx]
-        viol_mask = vals > ceil_val
-        excess = np.maximum(0.0, (vals - ceil_val) / ceil_val)
+        ceil_f = float(ceil_val)
+        viol_mask = vals > ceil_f
+        excess = np.maximum(0.0, (vals - ceil_f) / max(abs(ceil_f), 1e-6))
         mse_exc = float(np.mean(excess ** 2))
         safety_loss += mse_exc
         cell_safety_violated = np.logical_or(cell_safety_violated, np.any(viol_mask, axis=1))
         ceiling_metrics[sp_name] = {
-            "ceiling": float(ceil_val),
+            "ceiling": ceil_f,
             "peak_95th": float(np.percentile(vals, 95)),
             "peak_max": float(np.max(vals)),
             "time_fraction_violated": float(np.mean(viol_mask)),

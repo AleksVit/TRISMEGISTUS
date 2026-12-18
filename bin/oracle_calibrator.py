@@ -4,12 +4,13 @@ TRISMEGISTUS — Stage 2: ORACLE_AND_NOISE_FLOOR
 
 1. Solves the Weighted Oracle optimal control problem on the deterministic ODE plant
    using importance-adaptive spline knots to resolve sharp pulses and transients.
-2. Runs Oracle-RSSA (injecting u*(t) into the exact stochastic simulator) to measure
-   the irreducible intrinsic noise floor sigma_plant(t | u*) of the host + plant.
-3. Constructs calibrated time-varying "breathing" corridors delta_i(t) scaled to the
-   local signal envelope and temporal importance weights w(t):
-     - Branch A ('branch_a_low_burden'): wider corridor tolerating shot noise to save ribosomes.
-     - Branch B ('branch_b_strict_noise'): tight corridor hugging the intrinsic noise floor.
+2. Runs Oracle-tRSSA (injecting u*(t) into the exact windowed stochastic simulator
+   with CRN) to measure the irreducible intrinsic noise floor sigma_plant(t | u*)
+   and baseline plant cell-failure statistics at 0% parameter uncertainty.
+3. Builds diagnostic-only time-varying envelopes delta_i(t) (wide / tight) scaled
+   to the local signal envelope and temporal importance weights w(t). These
+   corridors are strictly for reporting and plotting — they are NOT used in
+   optimization loss functions in Stages 3–5.
 """
 
 from __future__ import annotations
@@ -37,21 +38,28 @@ from lib.spec import ProblemSpec, SafeFormula
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Compute Weighted Oracle u*(t) and calibrate RSSA noise floor corridors."
+        description="Compute Weighted Oracle u*(t), intrinsic tRSSA noise floor, and diagnostic envelopes."
     )
     parser.add_argument("--spec", required=True, help="Path to validated_spec.json.")
     parser.add_argument("--baseline", required=True, help="Path to openloop_baseline.json.")
-    parser.add_argument("--n-cells", type=int, default=100, help="Number of Oracle-RSSA cells.")
+    parser.add_argument("--n-cells", type=int, default=100, help="Number of Oracle-tRSSA cells.")
     parser.add_argument("--n-knots", type=int, default=18, help="Number of spline control knots for u*(t).")
-    parser.add_argument("--seed", type=int, default=101, help="Random seed for Oracle-RSSA.")
+    parser.add_argument("--seed", type=int, default=101, help="Random seed for Oracle-tRSSA.")
     parser.add_argument(
         "--corridor-center",
         choices=["reference", "oracle_ode", "oracle_rssa"],
         default="oracle_ode",
-        help="Center trajectory for calibrated corridors: user 'reference', deterministic 'oracle_ode', or stochastic 'oracle_rssa' mean.",
+        help=(
+            "Center trajectory for diagnostic envelopes: user 'reference', "
+            "deterministic 'oracle_ode', or stochastic 'oracle_rssa' mean."
+        ),
     )
     parser.add_argument("--out-oracle", default="oracle_profile.json", help="Output Oracle profile JSON.")
-    parser.add_argument("--out-corridors", default="calibrated_corridors.json", help="Output corridors JSON.")
+    parser.add_argument(
+        "--out-corridors",
+        default="calibrated_corridors.json",
+        help="Output diagnostic noise-floor / envelope JSON.",
+    )
     return parser.parse_args()
 
 
@@ -168,7 +176,10 @@ def solve_weighted_oracle(
     Finds optimal smooth actuator trajectories u*(t) minimizing tracking error,
     safety ceiling violations, ribosome starvation, and actuator effort/chattering.
     """
-    n_act = sim.n_actuators
+    n_act = int(sim.n_actuators)
+    if n_act <= 0:
+        raise ValueError("Cannot solve Oracle control: no active actuators configured in spec.")
+
     sp_idx = spec.species_index()
     allowed = set(spec.species_names) | set(spec.parameters.keys()) | {"t", "phi_tx", "phi_tl", "mu"}
 
@@ -178,12 +189,15 @@ def solve_weighted_oracle(
         y_ref = ref_curves[tgt.name]["smoothed"]
         scale = max(float(np.max(np.abs(y_ref))), 1.0)
         t_weights = compute_temporal_importance_weights(t_grid_min, y_ref)
-        compiled_targets.append((tgt.name, f_obs, tgt.weight, y_ref, scale, t_weights))
+        compiled_targets.append((tgt.name, f_obs, float(tgt.weight), y_ref, scale, t_weights))
 
     t_knots = _place_adaptive_knots(t_grid_min, compiled_targets, int(n_knots))
+    n_knots_eff = len(t_knots)
     dt_knots = np.maximum(np.diff(t_knots), 1e-3)[:, None]
     mean_dt = float(np.mean(dt_knots))
-    rib_floor = float(spec.objective.min_free_ribosomes)
+
+    rib_floor_raw = spec.objective.min_free_ribosomes
+    rib_floor = float(rib_floor_raw) if rib_floor_raw is not None else None
 
     def objective_fn(u_flat: np.ndarray) -> float:
         u_grid = _knots_to_grid(u_flat, t_knots, t_grid_min, n_act)
@@ -207,30 +221,34 @@ def solve_weighted_oracle(
 
         loss_track = 0.0
         for _, f_obs, weight, y_ref, scale, t_weights in compiled_targets:
-            obs_val = np.asarray(f_obs.evaluate(env), dtype=np.float64)
-            if obs_val.ndim == 0:
-                obs_val = np.full_like(t_grid_min, float(obs_val))
+            obs_raw = np.asarray(f_obs.evaluate(env), dtype=np.float64)
+            obs_val = np.broadcast_to(obs_raw, t_grid_min.shape)
             norm_err = (obs_val - y_ref) / scale
             loss_track += weight * float(np.sum(t_weights * (norm_err ** 2)))
 
         loss_safe = 0.0
         for sp_name, ceil_val in spec.objective.safety_ceilings.items():
             vals = traj[:, sp_idx[sp_name]]
-            excess = np.maximum(0.0, (vals - ceil_val) / ceil_val)
+            ceil_f = float(ceil_val)
+            denom = max(abs(ceil_f), 1.0)
+            excess = np.maximum(0.0, (vals - ceil_f) / denom)
             loss_safe += 12.0 * float(np.mean(excess ** 2))
 
-        rib_deficit = np.maximum(0.0, (rib_floor - phi_tl) / max(rib_floor, 0.1))
-        loss_rib = 10.0 * float(np.mean(rib_deficit ** 2))
+        if rib_floor is not None and rib_floor > 0.0:
+            rib_deficit = np.maximum(0.0, (rib_floor - phi_tl) / max(rib_floor, 0.1))
+            loss_rib = 10.0 * float(np.mean(rib_deficit ** 2))
+        else:
+            loss_rib = 0.0
 
-        u_knots = u_flat.reshape((n_knots, n_act))
+        u_knots = u_flat.reshape((n_knots_eff, n_act))
         loss_effort = 0.03 * float(np.mean(u_knots ** 2))
         du_dt = np.diff(u_knots, axis=0) / (dt_knots / max(mean_dt, 1e-3))
         loss_smooth = 0.06 * float(np.mean(du_dt ** 2))
 
         return loss_track + loss_safe + loss_rib + loss_effort + loss_smooth
 
-    u_init = np.full(n_knots * n_act, 0.35, dtype=np.float64)
-    bounds = [(0.0, 1.0)] * (n_knots * n_act)
+    u_init = np.full(n_knots_eff * n_act, 0.35, dtype=np.float64)
+    bounds = [(0.0, 1.0)] * (n_knots_eff * n_act)
 
     opt_res = minimize(
         objective_fn,
@@ -248,13 +266,13 @@ def solve_weighted_oracle(
         "nit": int(opt_res.nit),
         "final_loss": float(opt_res.fun),
         "t_knots": t_knots.tolist(),
-        "u_star_knots": opt_res.x.reshape((n_knots, n_act)).tolist(),
+        "u_star_knots": opt_res.x.reshape((n_knots_eff, n_act)).tolist(),
         "u_star_grid": u_star_grid,
         "oracle_ode_sim": oracle_ode_sim,
     }
 
 
-def calibrate_corridors_from_oracle_rssa(
+def calibrate_diagnostic_corridors(
     spec: ProblemSpec,
     oracle_ode: SimulationTrajectorySet,
     oracle_rssa: SimulationTrajectorySet,
@@ -262,9 +280,9 @@ def calibrate_corridors_from_oracle_rssa(
     corridor_center: str = "oracle_ode",
 ) -> Dict[str, Any]:
     """
-    Measures the intrinsic plant noise floor sigma_plant(t | u*) from Oracle-RSSA
-    and builds time-varying breathing corridors delta_i(t) scaled to the local
-    signal envelope so low-baseline intervals remain tight around pulses.
+    Measures the intrinsic plant noise floor sigma_plant(t | u*) from Oracle-tRSSA
+    and constructs diagnostic-only time-varying envelopes delta_i(t) (wide and tight)
+    for reporting and visualization. These corridors are never used in optimization losses.
     """
     n_cells, n_grid, _ = oracle_rssa.species.shape
     sp_idx = spec.species_index()
@@ -286,19 +304,18 @@ def calibrate_corridors_from_oracle_rssa(
     env_ode["phi_tl"] = oracle_ode.phi_tl[0]
     env_ode["mu"] = oracle_ode.mu_per_h[0]
 
-    branch_a_corridors: Dict[str, Any] = {}
-    branch_b_corridors: Dict[str, Any] = {}
+    wide_corridors: Dict[str, Any] = {}
+    tight_corridors: Dict[str, Any] = {}
     noise_floor_summary: Dict[str, Any] = {}
 
     for tgt in spec.objective.targets:
         f_obs = SafeFormula(tgt.observable, allowed, context_label=tgt.name)
-        obs_vals = np.asarray(f_obs.evaluate(env), dtype=np.float64)
-        if obs_vals.ndim == 0:
-            obs_vals = np.full((n_cells, n_grid), float(obs_vals))
 
-        ode_vals = np.asarray(f_obs.evaluate(env_ode), dtype=np.float64)
-        if ode_vals.ndim == 0:
-            ode_vals = np.full(n_grid, float(ode_vals))
+        obs_raw = np.asarray(f_obs.evaluate(env), dtype=np.float64)
+        obs_vals = np.broadcast_to(obs_raw, (n_cells, n_grid))
+
+        ode_raw = np.asarray(f_obs.evaluate(env_ode), dtype=np.float64)
+        ode_vals = np.broadcast_to(ode_raw, (n_grid,))
 
         y_ref = ref_curves[tgt.name]["smoothed"]
         oracle_mean = np.mean(obs_vals, axis=0)
@@ -315,74 +332,67 @@ def calibrate_corridors_from_oracle_rssa(
         local_env = np.maximum(np.abs(center), 0.12 * ref_scale)
         t_weights = compute_temporal_importance_weights(oracle_rssa.t_grid_min, center)
 
-        # Branch A: resource-economical corridor (local-envelope scaled)
-        delta_a = np.maximum(0.025 * ref_scale, 2.2 * sigma_plant + 0.08 * local_env)
-
-        # Branch B: strict variance-suppression corridor (hugs local noise floor)
-        delta_b = np.maximum(0.015 * ref_scale, 1.15 * sigma_plant + 0.025 * local_env)
+        # Diagnostic envelopes only (excluded from Stage 3–5 losses)
+        delta_wide = np.maximum(0.025 * ref_scale, 2.2 * sigma_plant + 0.08 * local_env)
+        delta_tight = np.maximum(0.015 * ref_scale, 1.15 * sigma_plant + 0.025 * local_env)
 
         noise_floor_summary[tgt.name] = {
             "ref_scale": ref_scale,
             "corridor_center_mode": corridor_center,
             "mean_sigma_plant": float(np.mean(sigma_plant)),
             "max_sigma_plant": float(np.max(sigma_plant)),
-            "mean_relative_cv": float(np.mean(sigma_plant / np.maximum(np.abs(oracle_mean), 0.1 * ref_scale))),
+            "mean_relative_cv": float(
+                np.mean(sigma_plant / np.maximum(np.abs(oracle_mean), 0.1 * ref_scale))
+            ),
             "oracle_ode_traj": ode_vals.tolist(),
             "oracle_rssa_mean_traj": oracle_mean.tolist(),
             "sigma_plant_traj": sigma_plant.tolist(),
         }
 
-        branch_a_corridors[tgt.name] = {
-            "weight": tgt.weight,
+        wide_corridors[tgt.name] = {
+            "weight": float(tgt.weight),
             "ref_scale": ref_scale,
             "ref_traj": y_ref.tolist(),
             "center_traj": center.tolist(),
-            "delta_traj": delta_a.tolist(),
-            "lower_traj": (center - delta_a).tolist(),
-            "upper_traj": (center + delta_a).tolist(),
+            "delta_traj": delta_wide.tolist(),
+            "lower_traj": (center - delta_wide).tolist(),
+            "upper_traj": (center + delta_wide).tolist(),
             "time_weights": t_weights.tolist(),
         }
 
-        branch_b_corridors[tgt.name] = {
-            "weight": tgt.weight,
+        tight_corridors[tgt.name] = {
+            "weight": float(tgt.weight),
             "ref_scale": ref_scale,
             "ref_traj": y_ref.tolist(),
             "center_traj": center.tolist(),
-            "delta_traj": delta_b.tolist(),
-            "lower_traj": (center - delta_b).tolist(),
-            "upper_traj": (center + delta_b).tolist(),
+            "delta_traj": delta_tight.tolist(),
+            "lower_traj": (center - delta_tight).tolist(),
+            "upper_traj": (center + delta_tight).tolist(),
             "time_weights": t_weights.tolist(),
         }
 
     return {
         "system_name": spec.name,
+        "role": "diagnostic_only",
+        "used_in_loss": False,
         "corridor_center_mode": corridor_center,
         "t_grid_min": oracle_rssa.t_grid_min.tolist(),
         "noise_floor": noise_floor_summary,
-        "branches": {
-            "branch_a_low_burden": {
-                "description": "Resource-economical branch: wider corridor + higher penalty on RNAP/ribosome load.",
-                "w_corridor": 1.0,
-                "w_safety": 12.0,
-                "w_ribosome": 10.0,
-                "w_resource": 1.8,
-                "w_cvar": 0.4,
-                "w_complexity": 0.15,
-                "w_swing": 0.7,
-                "targets": branch_a_corridors,
+        "diagnostic_corridors": {
+            "description": (
+                "Diagnostic-only time-varying envelopes around the oracle/reference trajectory "
+                "for reporting and visualization. Not used as an optimization loss."
+            ),
+            "wide": {
+                "description": "Wide diagnostic envelope (2.2 * sigma_plant + 0.08 * local_env).",
+                "targets": wide_corridors,
             },
-            "branch_b_strict_noise": {
-                "description": "Strict variance-suppression branch: tight corridor + high CVaR tail penalty.",
-                "w_corridor": 2.0,
-                "w_safety": 15.0,
-                "w_ribosome": 10.0,
-                "w_resource": 0.4,
-                "w_cvar": 1.6,
-                "w_complexity": 0.05,
-                "w_swing": 0.7,
-                "targets": branch_b_corridors,
+            "tight": {
+                "description": "Tight diagnostic envelope hugging sigma_plant (1.15 * sigma_plant + 0.025 * local_env).",
+                "targets": tight_corridors,
             },
         },
+        "targets": wide_corridors,
     }
 
 
@@ -411,18 +421,20 @@ def main() -> int:
     )
     u_star_grid = oracle_res["u_star_grid"]
 
-    oracle_rssa_sim = sim.simulate_rssa_ensemble(
+    oracle_rssa_sim = sim.simulate_trssa_ensemble(
         t_grid_min=t_grid_min,
         n_cells=int(args.n_cells),
         seed=int(args.seed),
         param_uncertainty=0.0,
         u_profile=u_star_grid,
+        use_crn=True,
     )
+    oracle_meta = dict(getattr(oracle_rssa_sim, "metadata", {}) or {})
 
     oracle_ode_metrics = evaluate_ensemble_metrics(spec, oracle_res["oracle_ode_sim"], ref_curves)
     oracle_rssa_metrics = evaluate_ensemble_metrics(spec, oracle_rssa_sim, ref_curves)
 
-    corridors_payload = calibrate_corridors_from_oracle_rssa(
+    corridors_payload = calibrate_diagnostic_corridors(
         spec,
         oracle_res["oracle_ode_sim"],
         oracle_rssa_sim,
@@ -431,10 +443,12 @@ def main() -> int:
     )
 
     max_ceil_viol = max(
-        (c["time_fraction_violated"] for c in oracle_rssa_metrics["safety_ceilings"].values()),
+        (float(c["time_fraction_violated"]) for c in oracle_rssa_metrics["safety_ceilings"].values()),
         default=0.0,
     )
-    rib_viol = oracle_rssa_metrics["ribosome_pool"]["time_fraction_violated"]
+    rib = oracle_rssa_metrics.get("ribosome_pool", {})
+    rib_floor_val = rib.get("min_free_ribosomes_floor")
+    rib_viol = float(rib.get("time_fraction_violated", 0.0)) if rib_floor_val is not None else 0.0
     feasible = bool(max_ceil_viol <= 0.15 and rib_viol <= 0.15)
 
     actuator_labels = [
@@ -449,6 +463,15 @@ def main() -> int:
             "nit": oracle_res["nit"],
             "final_loss": oracle_res["final_loss"],
         },
+        "stochastic_solver": {
+            "method": str(oracle_meta.get("solver", "tRSSA")),
+            "n_cells": int(args.n_cells),
+            "seed": int(args.seed),
+            "use_crn": True,
+            "param_uncertainty": 0.0,
+            "n_windows": oracle_meta.get("n_windows"),
+            "bound_violations": oracle_meta.get("bound_violations"),
+        },
         "actuators": actuator_labels,
         "t_grid_min": t_grid_min.tolist(),
         "t_knots": oracle_res["t_knots"],
@@ -461,24 +484,33 @@ def main() -> int:
     Path(args.out_oracle).write_text(json.dumps(oracle_payload, indent=2), encoding="utf-8")
     Path(args.out_corridors).write_text(json.dumps(corridors_payload, indent=2), encoding="utf-8")
 
-    print(f"=== TRISMEGISTUS Stage 2 Oracle & Noise Floor: {spec.name} ===")
-    print(f"Oracle Optimization : loss = {oracle_res['final_loss']:.4f} (iters = {oracle_res['nit']})")
-    print(f"Target Feasibility  : {'PASS (Biophysically Reachable)' if feasible else 'WARNING (Tight Constraints)'}")
-    print(f"Corridor Center     : {args.corridor_center}")
-    print(f"Oracle-RSSA Ensemble: {args.n_cells} stochastic cells driven by u*(t)\n")
+    solver_details: List[str] = []
+    if oracle_meta.get("n_windows") is not None:
+        solver_details.append(f"windows={oracle_meta['n_windows']}")
+    if oracle_meta.get("bound_violations") is not None:
+        solver_details.append(f"bound_violations={oracle_meta['bound_violations']}")
+    solver_suffix = f" ({', '.join(solver_details)})" if solver_details else ""
 
-    print("--- Ideal Oracle-RSSA Target Tracking & Intrinsic Noise Floor ---")
+    print(f"=== TRISMEGISTUS Stage 2 Oracle & Noise Floor: {spec.name} ===")
+    print(f"Oracle Optimization  : loss = {oracle_res['final_loss']:.4f} (iters = {oracle_res['nit']})")
+    print(f"Target Feasibility   : {'PASS (Biophysically Reachable)' if feasible else 'WARNING (Tight Constraints)'}")
+    print(f"Diagnostic Center    : {args.corridor_center} (role = diagnostic_only, not used in loss)")
+    print(f"Oracle-tRSSA Ensemble: {args.n_cells} stochastic cells driven by u*(t){solver_suffix}\n")
+
+    print("--- Ideal Oracle-tRSSA Target Tracking & Intrinsic Noise Floor ---")
+    wide_targets = corridors_payload["diagnostic_corridors"]["wide"]["targets"]
+    tight_targets = corridors_payload["diagnostic_corridors"]["tight"]["targets"]
     for tgt_name, m in oracle_rssa_metrics["targets"].items():
         nf = corridors_payload["noise_floor"][tgt_name]
-        da_mean = float(np.mean(corridors_payload["branches"]["branch_a_low_burden"]["targets"][tgt_name]["delta_traj"]))
-        db_mean = float(np.mean(corridors_payload["branches"]["branch_b_strict_noise"]["targets"][tgt_name]["delta_traj"]))
+        dw_mean = float(np.mean(wide_targets[tgt_name]["delta_traj"]))
+        dt_mean = float(np.mean(tight_targets[tgt_name]["delta_traj"]))
         print(
             f"  * {tgt_name:24s}: rel_err = {m['mean_rel_error']:.3f} | "
             f"sigma_plant = {nf['mean_sigma_plant']:.1f} | "
-            f"corridor A/B = +/-{da_mean:.1f} / +/-{db_mean:.1f}"
+            f"diag envelope (wide/tight) = +/-{dw_mean:.1f} / +/-{dt_mean:.1f}"
         )
-        ref_arr = np.asarray(corridors_payload["branches"]["branch_a_low_burden"]["targets"][tgt_name]["ref_traj"])
-        ode_arr = np.asarray(nf["oracle_ode_traj"])
+        ref_arr = np.asarray(wide_targets[tgt_name]["ref_traj"], dtype=np.float64)
+        ode_arr = np.asarray(nf["oracle_ode_traj"], dtype=np.float64)
         ref_span = float(np.max(ref_arr) - np.min(ref_arr))
         ode_span = float(np.max(ode_arr) - np.min(ode_arr))
         if ref_span > 1e-6 and ode_span < 0.25 * ref_span and args.corridor_center != "reference":
@@ -494,12 +526,28 @@ def main() -> int:
             f"({100.0 * c['time_fraction_violated']:.1f}% violated)"
         )
 
-    rib = oracle_rssa_metrics["ribosome_pool"]
-    print(
-        f"  * {'Free Ribosomes (Phi_TL)':24s}: 5th_pct = {rib['min_phi_tl_5th']:.3f} / "
-        f"floor = {rib['min_free_ribosomes_floor']:.3f} "
-        f"({100.0 * rib['time_fraction_violated']:.1f}% violated)"
-    )
+    min_phi_5th = float(rib.get("min_phi_tl_5th", 1.0))
+    if rib_floor_val is not None:
+        print(
+            f"  * {'Free Ribosomes (Phi_TL)':24s}: 5th_pct = {min_phi_5th:.3f} / "
+            f"floor = {float(rib_floor_val):.3f} "
+            f"({100.0 * rib_viol:.1f}% violated)"
+        )
+    else:
+        print(
+            f"  * {'Free Ribosomes (Phi_TL)':24s}: 5th_pct = {min_phi_5th:.3f} / floor = disabled"
+        )
+
+    cf = oracle_rssa_metrics.get("cell_failure")
+    if isinstance(cf, dict):
+        tags_str = ", ".join(cf.get("tags", [])) or "none"
+        print("\n--- Baseline Plant Cell-Failure Profile (Oracle-tRSSA) ---")
+        print(
+            f"  * policy = {cf.get('mode', 'tag')} | "
+            f"safety_any_frac = {100.0 * float(cf.get('safety_any_cell_frac', 0.0)):.1f}% | "
+            f"CVaR({float(cf.get('cvar_alpha', 0.25)):.2f}) = {float(cf.get('cvar_cell_integral_err', 0.0)):.3f} | "
+            f"tags = [{tags_str}]"
+        )
 
     print("\n--- Mean Optimal Actuator Effort u*(t) ---")
     u_means = np.mean(u_star_grid, axis=0)
