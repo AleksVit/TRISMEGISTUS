@@ -1,0 +1,112 @@
+name: "Basu2004_IFFL_Pulse_Generator"
+
+# 1. Host Physiology (E. coli, two-channel resource bus active)
+host:
+  mu_max: 1.0                  # Max specific growth rate (1/h)
+  v_cell_fL: 1.0               # Cell volume (fL)
+  k_rnase_saturation: 500.0    # RNase E / Hfq saturation threshold (molecules)
+  spatial_field: null          # 0D well-mixed
+
+# 2. Molecular Species (Step inducer AHL + basal leaky GFP reporter)
+species:
+  - name: AHL
+    x0: 0.0
+    tau_min: 10.0
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: mRNA_GFP
+    x0: 1.0
+    tau_min: 4.0               # tau = 4 min (deg_mrna = 15/h)
+    w_tx: 0.002
+    w_tl: 0.004
+
+  - name: GFP
+    x0: 35.0
+    tau_min: 20.0              # LVA/ssrA-tagged reporter (fast decay for crisp pulse)
+    w_tx: 0.0
+    w_tl: 0.0
+
+# 3. Nominal Kinetic Parameters (1/h and molecules/h)
+parameters:
+  k_ahl_in: 3000.0             # Influx driving AHL step to ~500 molecules at t = 60 min
+  deg_ahl: 6.0                 # AHL turnover (1/h, tau = 10 min)
+  k_tx_basal: 20.0             # Low basal promoter leak (gives ~35 GFP molecules in Open-Loop)
+  k_tl_gfp: 120.0              # GFP translation rate (1/h)
+  deg_mrna: 15.0               # mRNA turnover (1/h)
+  deg_gfp: 2.5                 # Active LVA/ssrA proteolysis of GFP (1/h)
+
+# 4. Plant Reactions
+# AHL turns on as a permanent step at t = 60 min, but is NOT wired to GFP in Open-Loop.
+# The controller must synthesize BOTH the activation arm and the delayed repression arm.
+reactions:
+  - id: R0_ahl_step
+    reactants: {}
+    products: { AHL: 1 }
+    rate: "k_ahl_in / (1.0 + exp(-(t - 60.0) / 2.0))"
+
+  - id: R0b_deg_AHL
+    reactants: { AHL: 1 }
+    products: {}
+    rate: "deg_ahl * AHL"
+
+  - id: R1_tx_mRNA_GFP
+    reactants: {}
+    products: { mRNA_GFP: 1 }
+    rate: "k_tx_basal * phi_tx"
+
+  - id: R2_deg_mRNA_GFP
+    reactants: { mRNA_GFP: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_GFP"
+
+  - id: R3_tl_GFP
+    reactants: {}
+    products: { GFP: 1 }
+    rate: "k_tl_gfp * mRNA_GFP * phi_tl"
+
+  - id: R4_deg_GFP
+    reactants: { GFP: 1 }
+    products: {}
+    rate: "(deg_gfp + mu) * GFP"
+
+# 5. Controller Interface
+interface:
+  sensors: ["AHL"]
+  forbidden_sensors: ["GFP", "mRNA_GFP"]
+
+  actuators:
+    - reaction: R1_tx_mRNA_GFP            # Fast activation arm (hybrid promoter activation)
+      mode: activate
+      enabled: true
+    - reaction: R1_tx_mRNA_GFP            # Delayed transcriptional repression (like CI in Basu 2004)
+      mode: repress
+      enabled: true
+    - target_species: mRNA_GFP            # Alternative post-transcriptional sRNA pulse terminator
+      mode: srna_degrade
+      enabled: true
+
+  library:
+    allow_srna: false
+    allow_proteins: true
+    direct_sensor_actuation: false        # Must build real regulator nodes (no magic wire)
+    max_nodes: 10
+    max_edges: 10
+    hill_n_bounds: [1.2, 3.8]
+    ctrl_param_uncertainty: 0.15
+
+# 6. Control Objectives & Safety Constraints
+objective:
+  t_horizon_min: 360.0                    # 6 hours: 0-60 off, 60-200 pulse, 200-360 adapted back to 0
+
+  targets:
+    - name: "GFP_Transient_Pulse"
+      observable: "GFP"
+      weight: 1.0
+      reference:
+        type: formula
+        expr: "35.0 + 380.0 * (1.0 / (1.0 + exp(-(t - 82.0) / 6.0)) - 1.0 / (1.0 + exp(-(t - 150.0) / 14.0)))"
+
+  safety_ceilings:
+    GFP: 650.0
+  min_free_ribosomes: 0.55

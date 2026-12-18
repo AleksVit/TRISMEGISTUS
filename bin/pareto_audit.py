@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -28,7 +29,13 @@ if str(REPO_ROOT) not in sys.path:
 
 from lib.closed_loop import ClosedLoopSimulator, normalize_circuit_dict
 from lib.metrics import compute_quantile_bands, score_circuit_ensemble
-from lib.parts_lib import PartMatcher, PartsCatalog, load_parts_library
+from lib.parts_lib import (
+    LibraryBounds,
+    PartMatcher,
+    PartsCatalog,
+    derive_library_bounds,
+    load_parts_library,
+)
 from lib.sim_kernels import PlantSimulator, build_reference_trajectories
 from lib.spec import ProblemSpec
 from lib.supergraph import DEFAULT_ACTIVATE_GAIN, DEFAULT_SRNA_DEG_RATE
@@ -264,8 +271,184 @@ def compute_pareto_front(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 # =============================================================================
-# 2. CANDIDATE LOADING (STAGE 4 / STAGE 3 / EVALUATE)
+# 2. LIBRARY DIAGNOSTICS, HILL_N PRESERVATION & CANDIDATE LOADING
 # =============================================================================
+
+def _dedup_strs(items: Iterable[Any]) -> List[str]:
+    return list(dict.fromkeys(str(x).strip() for x in items if x is not None and str(x).strip()))
+
+
+def _extract_sensor_names(spec: ProblemSpec) -> List[str]:
+    raw_sensors = getattr(spec.interface, "sensors", None) or []
+    names: List[str] = []
+    for s in raw_sensors:
+        if isinstance(s, str):
+            val = s
+        else:
+            val = getattr(s, "species", None) or getattr(s, "name", None) or getattr(s, "id", "")
+        if val:
+            names.append(str(val))
+    return _dedup_strs(names)
+
+
+def _range_mid(bounds: Optional[Tuple[float, float]], fallback: float, log_scale: bool = False) -> float:
+    if not bounds:
+        return float(fallback)
+    lo, hi = float(bounds[0]), float(bounds[1])
+    if log_scale and lo > 0.0 and hi > 0.0:
+        return float(math.sqrt(lo * hi))
+    return float(0.5 * (lo + hi))
+
+
+def _build_catalog_hill_n_map(parts_lib: Dict[str, Any]) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    for key in (
+        "tf_promoter_interfaces",
+        "srna_target_interfaces",
+        "regulatory_interfaces",
+        "sensor_interfaces",
+    ):
+        for p in parts_lib.get(key) or []:
+            pid = p.get("part_id")
+            hn = p.get("hill_n")
+            if pid is not None and hn is not None:
+                out[str(pid)] = float(hn)
+    return out
+
+
+def _preserve_catalog_hill_n_and_flags(
+    q_circ: Dict[str, Any],
+    bom: Dict[str, Any],
+    cont_circ: Dict[str, Any],
+    catalog_hill_n: Dict[str, float],
+    lib_bounds: LibraryBounds,
+    spec_n_bounds: Optional[Tuple[float, float]],
+    clip_hill_n: bool = False,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Prevents silent np.clip overwrite of real DNA part hill_n values (unless
+    clip_hill_n=True) and populates out-of-range diagnostics for edges/seq.
+    """
+    q_nodes = q_circ.get("nodes") or []
+    q_edges = q_circ.get("edges") or []
+    q_seq = q_circ.get("sequestration") or []
+    cont_edges = cont_circ.get("edges") or []
+    bom_edges = bom.get("edges") or []
+    bom_seq = bom.get("sequestration") or []
+
+    node_fam = {str(n["id"]): str(n.get("family") or "protein") for n in q_nodes}
+    node_tf = {str(n["id"]): n.get("tf_family") for n in q_nodes}
+
+    edge_pairs: List[Tuple[Dict[str, Any], Dict[str, Any], Optional[Dict[str, Any]]]] = []
+    if len(q_edges) == len(bom_edges):
+        for i, (ed, eb) in enumerate(zip(q_edges, bom_edges)):
+            ce = cont_edges[i] if i < len(cont_edges) else None
+            edge_pairs.append((ed, eb, ce))
+    else:
+        for ed in q_edges:
+            lbl_arrow = f"{ed.get('source')}->{ed.get('target')}"
+            lbl_mode = f"{ed.get('source')} --({ed.get('mode')})--> {ed.get('target')}"
+            matched_eb = next(
+                (eb for eb in bom_edges if str(eb.get("edge", "")) in (lbl_arrow, lbl_mode)),
+                None,
+            )
+            matched_ce = next(
+                (
+                    ce for ce in cont_edges
+                    if ce.get("source") == ed.get("source")
+                    and ce.get("target") == ed.get("target")
+                    and ce.get("mode") == ed.get("mode")
+                ),
+                None,
+            )
+            if matched_eb is not None:
+                edge_pairs.append((ed, matched_eb, matched_ce))
+
+    spec_n_lo = float(spec_n_bounds[0]) if spec_n_bounds is not None else None
+    spec_n_hi = float(spec_n_bounds[1]) if spec_n_bounds is not None else None
+
+    oor_edges = 0
+    for ed, eb, ce in edge_pairs:
+        status = str(eb.get("pairing_status", ""))
+        is_locked_custom = (status == "locked_custom") or (ed.get("lock") == "all")
+        pid = eb.get("part_id") or ed.get("part_id")
+
+        if (
+            not clip_hill_n
+            and not is_locked_custom
+            and pid is not None
+            and str(pid) in catalog_hill_n
+        ):
+            cat_n = catalog_hill_n[str(pid)]
+            cur_n = float(ed["hill_n"])
+            if abs(cur_n - cat_n) > 1e-12:
+                eb["clipped_hill_n"] = cur_n
+                eb["catalog_hill_n"] = cat_n
+                eb["hill_n_unclipped"] = True
+                ed["hill_n"] = cat_n
+                eb["matched_hill_n"] = cat_n
+
+        eff_n = float(ed["hill_n"])
+        if not is_locked_custom and spec_n_lo is not None and spec_n_hi is not None:
+            n_oor = (eff_n < spec_n_lo - 1e-9) or (eff_n > spec_n_hi + 1e-9)
+            eb["out_of_range_hill_n"] = bool(n_oor)
+        else:
+            eb.setdefault("out_of_range_hill_n", False)
+
+        # Populate out_of_range_k_half if PartMatcher did not already set it
+        if "out_of_range_k_half" not in eb and not is_locked_custom:
+            src = str(ed.get("source", ""))
+            src_fam = node_fam.get(src, "sensor")
+            src_tf = node_tf.get(src)
+            pool_bounds: Optional[Tuple[float, float]] = None
+            if src_fam == "sensor":
+                pool_bounds = (lib_bounds.sensor_k_bounds_by_name or {}).get(src)
+            elif (
+                src_fam == "protein"
+                and lib_bounds.pairing_mode == "strict"
+                and src_tf
+                and src_tf in (lib_bounds.tf_k_bounds or {})
+            ):
+                pool_bounds = lib_bounds.tf_k_bounds[src_tf]
+            else:
+                pool_bounds = (lib_bounds.interface_k_bounds or {}).get(src_fam)
+
+            cont_k_raw = eb.get("cont_k_half", eb.get("target_k_half"))
+            if cont_k_raw is None and ce is not None:
+                cont_k_raw = ce.get("k_half")
+            if pool_bounds is not None and cont_k_raw is not None:
+                cont_k = float(cont_k_raw)
+                k_lo, k_hi = float(pool_bounds[0]), float(pool_bounds[1])
+                eb.setdefault("k_half_pool_min", k_lo)
+                eb.setdefault("k_half_ratio", round(float(ed["k_half"]) / max(cont_k, 1e-6), 2))
+                eb["out_of_range_k_half"] = bool(cont_k < k_lo - 1e-9 or cont_k > k_hi + 1e-9)
+            else:
+                eb["out_of_range_k_half"] = False
+
+        if eb.get("out_of_range_k_half") or eb.get("out_of_range_hill_n"):
+            oor_edges += 1
+
+    # Check sequestration bounds
+    oor_seq = 0
+    k_seq_bounds = lib_bounds.k_seq_bounds
+    if k_seq_bounds is not None and len(q_seq) == len(bom_seq):
+        sq_lo, sq_hi = float(k_seq_bounds[0]), float(k_seq_bounds[1])
+        for sq, sb in zip(q_seq, bom_seq):
+            is_locked = sq.get("lock") == "all" or str(sb.get("pairing_status", "")) == "locked_custom"
+            ks = float(sq.get("k_seq", sb.get("k_seq", 0.0)))
+            sq_oor = (not is_locked) and (ks < sq_lo - 1e-9 or ks > sq_hi + 1e-9)
+            sb["out_of_range_k_seq"] = bool(sq_oor)
+            if sq_oor:
+                oor_seq += 1
+
+    if "fallback_count" not in bom:
+        bom["fallback_count"] = sum(
+            1 for eb in bom_edges if "fallback" in str(eb.get("pairing_status", ""))
+        )
+    bom["out_of_range_edge_count"] = int(oor_edges)
+    bom["out_of_range_seq_count"] = int(oor_seq)
+    return normalize_circuit_dict(q_circ), bom
+
 
 def _format_portfolio(portfolio: Any) -> str:
     if isinstance(portfolio, dict):
@@ -273,12 +456,17 @@ def _format_portfolio(portfolio: Any) -> str:
     return str(portfolio) if portfolio else "supergraph"
 
 
-def _circuit_from_seed_spec(spec: ProblemSpec, parts_lib: Dict[str, Any]) -> Dict[str, Any]:
+def _circuit_from_seed_spec(
+    spec: ProblemSpec,
+    parts_lib: Dict[str, Any],
+    lib_bounds: Optional[LibraryBounds] = None,
+) -> Dict[str, Any]:
     """Resolves spec.interface.controller (evaluate mode) against the parts catalog."""
     seed = spec.interface.controller
     if seed is None:
         raise ValueError("interface.controller is required in evaluate mode.")
 
+    default_k_seq = _range_mid(lib_bounds.k_seq_bounds if lib_bounds else None, 0.05, log_scale=True)
     raw = {
         "nodes": [
             {
@@ -300,8 +488,13 @@ def _circuit_from_seed_spec(spec: ProblemSpec, parts_lib: Dict[str, Any]) -> Dic
         "sequestration": [
             {
                 "node_a": str(sa), "node_b": str(sb),
-                "k_seq": float(s.k_seq if s.k_seq is not None else 0.05),
+                "k_seq": float(s.k_seq if s.k_seq is not None else default_k_seq),
                 "lock": str(s.lock or "none"),
+                **(
+                    {"part_id": s.part_id}
+                    if getattr(s, "part_id", None) is not None
+                    else {}
+                ),
             }
             for s in seed.sequestration
             if (sa := getattr(s, "node_a", None) or getattr(s, "species_a", None))
@@ -310,17 +503,40 @@ def _circuit_from_seed_spec(spec: ProblemSpec, parts_lib: Dict[str, Any]) -> Dic
     }
     resolved = PartsCatalog(parts_lib).resolve_controller_spec(raw)
 
+    fam_bounds = (lib_bounds.family_bounds if lib_bounds else {}) or {}
+    fam_load = (lib_bounds.family_host_load if lib_bounds else {}) or {}
+    iface_k = (lib_bounds.interface_k_bounds if lib_bounds else {}) or {}
+    iface_n = (lib_bounds.interface_n_bounds if lib_bounds else {}) or {}
+    node_fam: Dict[str, str] = {}
+
     for nd in resolved["nodes"]:
         fam = str(nd.get("family") or "protein")
         nd["family"] = fam
-        nd["tau_min"] = float(nd["tau_min"] if nd.get("tau_min") is not None else (3.0 if fam == "srna" else 30.0))
-        nd["alpha_0"] = float(nd["alpha_0"] if nd.get("alpha_0") is not None else 0.5)
-        nd["alpha_max"] = float(nd["alpha_max"] if nd.get("alpha_max") is not None else (200.0 if fam == "srna" else 80.0))
-        nd["w_tx"] = float(nd["w_tx"] if nd.get("w_tx") is not None else (0.002 if fam == "srna" else 0.004))
-        nd["w_tl"] = float(nd["w_tl"] if nd.get("w_tl") is not None else (0.0 if fam == "srna" else 0.012))
+        node_fam[str(nd["id"])] = fam
+        fb = fam_bounds.get(fam) or {}
+        load_pair = fam_load.get(fam)
+        fb_wtx = float(load_pair[0]) if load_pair else (0.002 if fam == "srna" else 0.004)
+        fb_wtl = float(load_pair[1]) if load_pair else (0.0 if fam == "srna" else 0.012)
+        nd["tau_min"] = float(
+            nd["tau_min"] if nd.get("tau_min") is not None else _range_mid(fb.get("tau_min"), 3.0 if fam == "srna" else 30.0, log_scale=True)
+        )
+        nd["alpha_0"] = float(
+            nd["alpha_0"] if nd.get("alpha_0") is not None else _range_mid(fb.get("alpha_0"), 0.5, log_scale=False)
+        )
+        nd["alpha_max"] = float(
+            nd["alpha_max"] if nd.get("alpha_max") is not None else _range_mid(fb.get("alpha_max"), 200.0 if fam == "srna" else 80.0, log_scale=True)
+        )
+        nd["w_tx"] = float(nd["w_tx"] if nd.get("w_tx") is not None else fb_wtx)
+        nd["w_tl"] = float(nd["w_tl"] if nd.get("w_tl") is not None else fb_wtl)
+
     for ed in resolved["edges"]:
-        ed["k_half"] = float(ed["k_half"] if ed.get("k_half") is not None else 50.0)
-        ed["hill_n"] = float(ed["hill_n"] if ed.get("hill_n") is not None else 2.0)
+        sfam = node_fam.get(str(ed.get("source", "")), "sensor")
+        ed["k_half"] = float(
+            ed["k_half"] if ed.get("k_half") is not None else _range_mid(iface_k.get(sfam), 50.0, log_scale=True)
+        )
+        ed["hill_n"] = float(
+            ed["hill_n"] if ed.get("hill_n") is not None else _range_mid(iface_n.get(sfam), 2.0, log_scale=False)
+        )
 
     return normalize_circuit_dict(resolved)
 
@@ -329,9 +545,8 @@ def load_candidates(
     denoised_path: Optional[str],
     candidate_paths: List[str],
     spec: ProblemSpec,
-    parts_lib: Dict[str, Any],
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """Loads Stage 4 (--denoised), Stage 3 (--candidates), or direct spec (evaluate mode)."""
+    """Loads Stage 4 (--denoised) or Stage 3 (--candidates) JSON entries and metadata."""
     entries: List[Dict[str, Any]] = []
     meta: Dict[str, Any] = {
         "activate_gain": None,
@@ -339,25 +554,31 @@ def load_candidates(
         "use_oracle_target": None,
         "t_grid_min": None,
         "denoising_active": False,
+        "library_meta": {},
     }
 
     sources = ([(denoised_path, True)] if denoised_path else []) + [(p, False) for p in candidate_paths if p]
     for path_str, is_s4 in sources:
         payload = json.loads(Path(path_str).read_text(encoding="utf-8"))
         cfg = payload.get("config") or payload.get("hyperparams") or {}
+        hp = payload.get("hyperparams") or {}
         for key in ("activate_gain", "srna_deg_rate"):
             if meta[key] is None:
-                val = payload.get(key, cfg.get(key))
+                val = payload.get(key, cfg.get(key, hp.get(key)))
                 if val is not None:
                     meta[key] = float(val)
         if meta["use_oracle_target"] is None:
-            uot = payload.get("use_oracle_target", cfg.get("use_oracle_target"))
+            uot = payload.get("use_oracle_target", cfg.get("use_oracle_target", hp.get("use_oracle_target")))
             if uot is not None:
                 meta["use_oracle_target"] = bool(uot)
         if meta["t_grid_min"] is None and payload.get("t_grid_min"):
             meta["t_grid_min"] = payload["t_grid_min"]
-        if payload.get("denoising_active") or cfg.get("denoising_active"):
+        if payload.get("denoising_active") or cfg.get("denoising_active") or hp.get("denoising_active"):
             meta["denoising_active"] = True
+
+        src_lib = payload.get("library") or cfg.get("library") or hp.get("library")
+        if isinstance(src_lib, dict) and not meta["library_meta"]:
+            meta["library_meta"] = dict(src_lib)
 
         for c in payload.get("candidates", []):
             nom_raw = c.get("theta_nom") or c.get("circuit")
@@ -392,22 +613,6 @@ def load_candidates(
                 "intrinsic_audit_post": c.get("intrinsic_audit_post"),
             })
 
-    if not entries and str(spec.interface.design_mode) == "evaluate" and spec.interface.controller is not None:
-        fixed = _circuit_from_seed_spec(spec, parts_lib)
-        entries.append({
-            "source_stage": "user_evaluate",
-            "portfolio": "user_evaluate",
-            "topology_hash": "user_seed",
-            "pre_quant_loss": 0.0,
-            "theta_nom": fixed,
-            "theta_denoised": fixed,
-            "theta_selected": fixed,
-            "denoising_accepted": False,
-            "denoising_deltas": None,
-            "intrinsic_audit_pre": None,
-            "intrinsic_audit_post": None,
-        })
-
     return entries, meta
 
 
@@ -425,16 +630,24 @@ def render_markdown_report(
     pareto_front: List[Dict[str, Any]],
     parts_lib: Optional[Dict[str, Any]] = None,
 ) -> str:
+    lib_info = audit_settings.get("library") or {}
     lines: List[str] = [
         f"# TRISMEGISTUS Final Design & Wet-Lab BOM — `{spec.name}`",
         "",
         f"- **Mode:** `{audit_settings['design_mode']}` | **Pairing:** `{audit_settings['pairing_mode']}` | **Failure policy:** `{audit_settings['cell_failure_mode']}` | **Track ref:** `{'oracle' if audit_settings.get('use_oracle_target') else 'reference'}`",
-        f"- **Extrinsic tRSSA:** `n_cells={audit_settings['n_final_cells']}`, plant `±{100.0 * audit_settings['plant_uncertainty']:.0f}%`, ctrl `±{100.0 * audit_settings['ctrl_uncertainty']:.0f}%`",
+        f"- **Extrinsic tRSSA:** `n_cells={audit_settings['n_final_cells']}`, plant `±{100.0 * audit_settings['plant_uncertainty']:.0f}%`, ctrl `±{100.0 * audit_settings['ctrl_uncertainty']:.0f}%`, `seed={audit_settings['seed']}`",
         f"- **Gains:** `activate_gain={audit_settings['activate_gain']}`, `srna_deg_rate={audit_settings['srna_deg_rate']}`",
-        f"- **Funnel:** `{audit_settings['total_raw_candidates']}` incoming -> `{audit_settings['unique_part_matched_constructs']}` unique DNA -> **`{audit_settings['pareto_front_size']}` Pareto-optimal** (fallbacks: `{audit_settings['pareto_fallback_edges']}`)",
+        f"- **Funnel:** `{audit_settings['total_raw_candidates']}` incoming -> `{audit_settings['unique_part_matched_constructs']}` unique DNA -> **`{audit_settings['pareto_front_size']}` Pareto-optimal** (fallbacks: `{audit_settings['pareto_fallback_edges']}`, out-of-range edges: `{audit_settings['pareto_out_of_range_edges']}`)",
     ]
-    if parts_lib and parts_lib.get("library_version"):
-        lines.append(f"- **Parts library:** `{parts_lib['library_version']}`")
+    lib_ver = (parts_lib or {}).get("library_version") or lib_info.get("library_version")
+    if lib_ver or lib_info:
+        avail = ",".join(lib_info.get("available_families") or []) or "n/a"
+        excl = ",".join(lib_info.get("exclude_parts") or []) or "none"
+        lines.append(
+            f"- **Parts library:** `{lib_ver or 'custom'}` | `replace_base={bool(lib_info.get('replace_base', False))}` | "
+            f"`families=[{avail}]` | `seq_allowed={lib_info.get('sequestration_allowed', True)}` | "
+            f"`clip_hill_n={bool(lib_info.get('clip_hill_n', False))}` | `exclude=[{excl}]`"
+        )
 
     lines += [
         "",
@@ -457,7 +670,13 @@ def render_markdown_report(
             if (dd and dd.get("excess_noise_reduction_pct") is not None)
             else "n/a"
         )
-        tags = list(fm["cell_failure_tags"]) + ([f"{bom['fallback_count']} FALLBACK"] if bom.get("fallback_count") else [])
+        tags = list(fm["cell_failure_tags"])
+        if bom.get("fallback_count"):
+            tags.append(f"{bom['fallback_count']} FALLBACK")
+        if bom.get("out_of_range_edge_count"):
+            tags.append(f"{bom['out_of_range_edge_count']} OOR")
+        if bom.get("out_of_range_seq_count"):
+            tags.append(f"{bom['out_of_range_seq_count']} SEQ_OOR")
         status = ("OK" if fm["cell_failure_accepted"] else "REJECTED") + (f" [{', '.join(tags)}]" if tags else "")
         lines.append(
             f"| **#{item['pareto_rank']}** | {topo} | {fm['tracking_mse_norm']:.4f} | {noise} | {dn} | "
@@ -500,13 +719,39 @@ def render_markdown_report(
             )
         for eb in bom.get("edges", []):
             st = str(eb.get("pairing_status", ""))
-            badge = f" **[{eb.get('pairing_note') or 'FALLBACK'}]**" if "fallback" in st else (f" *({st})*" if st else "")
+            badges: List[str] = []
+            if "fallback" in st:
+                badges.append(f"**[{eb.get('pairing_note') or 'FALLBACK'}]**")
+            elif st:
+                badges.append(f"*({st})*")
+            if eb.get("out_of_range_k_half"):
+                ratio_s = f" {eb['k_half_ratio']}x" if eb.get("k_half_ratio") is not None else ""
+                pmin_s = f", pool_min={eb['k_half_pool_min']}" if eb.get("k_half_pool_min") is not None else ""
+                badges.append(f"**[K1/2 OOR{ratio_s}{pmin_s}]**")
+            if eb.get("out_of_range_hill_n"):
+                badges.append("**[hill_n OOR]**")
+            if eb.get("hill_n_unclipped"):
+                badges.append("*(catalog hill_n preserved)*")
+            badge_str = (" " + " ".join(badges)) if badges else ""
             lines.append(
-                f"- Edge `{eb['edge']}`: **{eb['part_id']}** ({eb['part_name']}){badge} — "
+                f"- Edge `{eb['edge']}`: **{eb['part_id']}** ({eb['part_name']}){badge_str} — "
                 f"$K_{{1/2}}={eb['matched_k_half']}$, $n={eb['matched_hill_n']}$ [{eb.get('source_db', 'Curated')}]"
             )
         for sb in bom.get("sequestration", []):
-            lines.append(f"- Seq `{sb['pair']}`: $k_{{\\mathrm{{seq}}}}={sb['k_seq']}$ molec$^{{-1}}$ h$^{{-1}}$")
+            part_txt = ""
+            if sb.get("part_id"):
+                pname = f" ({sb['part_name']})" if sb.get("part_name") else ""
+                part_txt = f"**{sb['part_id']}**{pname} — "
+            seq_flags: List[str] = []
+            if sb.get("pairing_status"):
+                seq_flags.append(f"*({sb['pairing_status']})*")
+            if sb.get("out_of_range_k_seq"):
+                seq_flags.append("**[k_seq OOR]**")
+            src_txt = f" [{sb['source_db']}]" if sb.get("source_db") else ""
+            flag_txt = (" " + " ".join(seq_flags)) if seq_flags else ""
+            lines.append(
+                f"- Seq `{sb['pair']}`: {part_txt}$k_{{\\mathrm{{seq}}}}={sb['k_seq']}$ molec$^{{-1}}$ h$^{{-1}}${flag_txt}{src_txt}"
+            )
         for t_name, td in ((item.get("extrinsic_audit_quantized") or {}).get("targets") or {}).items():
             cf_t = td.get("cell_features") or {}
             jit = f", jitter={float(cf_t['peak_time_jitter_std_min']):.1f}m" if cf_t.get("peak_time_jitter_std_min") is not None else ""
@@ -529,8 +774,13 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Stage 5: Part-quantized extrinsic tRSSA audit & 4D Pareto front.")
     p.add_argument("--spec", required=True, help="Path to validated_spec.json.")
     p.add_argument("--oracle", default=None, help="Path to oracle_profile.json.")
-    p.add_argument("--parts", required=True, help="Path to base igem_parts_library.json.")
+    p.add_argument("--parts", default=None, help="Path to base igem_parts_library.json (optional with --replace-base and --extra-parts).")
     p.add_argument("--extra-parts", nargs="*", default=[], help="Optional custom parts overlay JSON/YAML.")
+    p.add_argument("--replace-base", dest="replace_base", action="store_true", default=None, help="Use only --extra-parts instead of merging with base --parts.")
+    p.add_argument("--no-replace-base", dest="replace_base", action="store_false", help="Force merging --extra-parts on top of base --parts.")
+    p.add_argument("--exclude-parts", nargs="*", default=None, help="Additional part_ids to exclude (merged with spec/Stage 3-4 metadata).")
+    p.add_argument("--clip-hill-n", action="store_true", default=False, help="Allow clipping matched real DNA part hill_n to spec.interface.library.hill_n_bounds.")
+    p.add_argument("--bounds-log-margin", type=float, default=None, help="Optional bounds_log_margin for Stage 3/4 consistency check.")
     p.add_argument("--denoised", default=None, help="Stage 4 denoised_candidates.json.")
     p.add_argument("--candidates", nargs="*", default=[], help="Optional Stage 3 candidates JSON(s).")
     p.add_argument("--pairing-mode", choices=["strict", "prefer", "free", "off"], default=None)
@@ -554,19 +804,128 @@ def main() -> int:
     spec = ProblemSpec.from_json(args.spec)
     oracle_payload = json.loads(Path(args.oracle).read_text(encoding="utf-8")) if args.oracle else None
 
-    extra_paths = list(dict.fromkeys(
-        str(p) for p in list(getattr(spec.interface.library, "extra_parts_lib", None) or []) + list(args.extra_parts or []) if p
-    ))
-    parts_lib = load_parts_library(args.parts, extra_paths=extra_paths)
+    raw_entries, meta = load_candidates(args.denoised, list(args.candidates), spec)
+    lib_meta: Dict[str, Any] = meta.get("library_meta") or {}
 
-    raw_entries, meta = load_candidates(args.denoised, list(args.candidates), spec, parts_lib)
+    # Resolve library settings: CLI > spec.interface.library > Stage 3/4 metadata > default
+    spec_lib = spec.interface.library
+    spec_extra = _dedup_strs(getattr(spec_lib, "extra_parts_lib", None) or [])
+    cli_extra = _dedup_strs(args.extra_parts or [])
+    meta_extra_raw = _dedup_strs(lib_meta.get("extra_parts_lib") or lib_meta.get("extra_parts") or [])
+    inherited_extra: List[str] = []
+    for p_str in meta_extra_raw:
+        if p_str in spec_extra or p_str in cli_extra:
+            continue
+        if Path(p_str).exists():
+            inherited_extra.append(p_str)
+        else:
+            print(
+                f"[WARN] Inherited extra_parts path from Stage 3/4 not found locally, skipping: {p_str}",
+                file=sys.stderr,
+            )
+    extra_paths = _dedup_strs(spec_extra + inherited_extra + cli_extra)
+
+    spec_replace_base = getattr(spec_lib, "replace_base", None)
+    if args.replace_base is not None:
+        replace_base = bool(args.replace_base)
+    elif spec_replace_base is not None:
+        replace_base = bool(spec_replace_base)
+    elif lib_meta.get("replace_base") is not None:
+        replace_base = bool(lib_meta["replace_base"])
+    else:
+        replace_base = False
+
+    if not args.parts and not extra_paths:
+        print("[ERROR] Provide --parts and/or --extra-parts.", file=sys.stderr)
+        return 1
+    if replace_base and not extra_paths:
+        print(
+            "[WARN] replace_base=True with no --extra-parts; make sure --parts points directly to the custom library.",
+            file=sys.stderr,
+        )
+
+    parts_lib = load_parts_library(
+        base_path=args.parts,
+        extra_paths=extra_paths,
+        replace_base=replace_base,
+    )
+
+    spec_excl = _dedup_strs(getattr(spec_lib, "exclude_parts", None) or [])
+    meta_excl = _dedup_strs(lib_meta.get("exclude_parts") or [])
+    cli_excl = _dedup_strs(args.exclude_parts or [])
+    exclude_parts = _dedup_strs(spec_excl + meta_excl + cli_excl)
+
+    pin_parts: Dict[str, str] = {}
+    if isinstance(lib_meta.get("pin_parts"), dict):
+        pin_parts.update({str(k): str(v) for k, v in lib_meta["pin_parts"].items()})
+    spec_pins = getattr(spec_lib, "pin_parts", None) or {}
+    pin_parts.update({str(k): str(v) for k, v in dict(spec_pins).items()})
+
+    spec_pairing = getattr(spec_lib, "pairing_mode", None)
+    pairing_req = str(args.pairing_mode or spec_pairing or lib_meta.get("pairing_mode") or "prefer")
+    if lib_meta.get("pairing_mode") and str(lib_meta["pairing_mode"]) != pairing_req:
+        print(
+            f"[WARN] pairing_mode mismatch: Stage 3/4 used '{lib_meta['pairing_mode']}', Stage 5 using '{pairing_req}'.",
+            file=sys.stderr,
+        )
+    if (
+        args.bounds_log_margin is not None
+        and lib_meta.get("bounds_log_margin") is not None
+        and abs(float(args.bounds_log_margin) - float(lib_meta["bounds_log_margin"])) > 1e-9
+    ):
+        print(
+            f"[WARN] bounds_log_margin mismatch: Stage 3/4 used {lib_meta['bounds_log_margin']}, Stage 5 got {args.bounds_log_margin}.",
+            file=sys.stderr,
+        )
+
+    spec_n_bounds_raw = getattr(spec_lib, "hill_n_bounds", None)
+    spec_n_bounds: Optional[Tuple[float, float]] = (
+        (float(spec_n_bounds_raw[0]), float(spec_n_bounds_raw[1]))
+        if spec_n_bounds_raw is not None
+        else None
+    )
+    sensor_names = _extract_sensor_names(spec)
+    lib_bounds = derive_library_bounds(
+        parts_lib,
+        pairing_mode=pairing_req,
+        pin_parts=pin_parts or None,
+        exclude_parts=exclude_parts or None,
+        spec_hill_n_bounds=spec_n_bounds,
+        sensor_names=sensor_names or None,
+        allow_empty_nodes=True,
+        intersect_spec_hill_n=bool(args.clip_hill_n),
+    )
+
+    loaded_ver = parts_lib.get("library_version") or lib_bounds.library_version
+    if lib_meta.get("library_version") and loaded_ver and str(lib_meta["library_version"]) != str(loaded_ver):
+        print(
+            f"[WARN] library_version mismatch: Stage 3/4 used '{lib_meta['library_version']}', Stage 5 loaded '{loaded_ver}'.",
+            file=sys.stderr,
+        )
+
+    if not raw_entries and str(spec.interface.design_mode) == "evaluate" and spec.interface.controller is not None:
+        fixed = _circuit_from_seed_spec(spec, parts_lib, lib_bounds=lib_bounds)
+        raw_entries.append({
+            "source_stage": "user_evaluate",
+            "portfolio": "user_evaluate",
+            "topology_hash": "user_seed",
+            "pre_quant_loss": 0.0,
+            "theta_nom": fixed,
+            "theta_denoised": fixed,
+            "theta_selected": fixed,
+            "denoising_accepted": False,
+            "denoising_deltas": None,
+            "intrinsic_audit_pre": None,
+            "intrinsic_audit_post": None,
+        })
+
     if not raw_entries:
         print("[ERROR] No candidates provided via --denoised or --candidates.", file=sys.stderr)
         return 1
 
     act_gain = float(args.activate_gain if args.activate_gain is not None else (meta["activate_gain"] if meta["activate_gain"] is not None else DEFAULT_ACTIVATE_GAIN))
     srna_deg = float(args.srna_deg_rate if args.srna_deg_rate is not None else (meta["srna_deg_rate"] if meta["srna_deg_rate"] is not None else DEFAULT_SRNA_DEG_RATE))
-    spec_ctrl_unc = getattr(spec.interface.library, "ctrl_param_uncertainty", None)
+    spec_ctrl_unc = getattr(spec_lib, "ctrl_param_uncertainty", None)
     ctrl_unc = float(args.ctrl_uncertainty if args.ctrl_uncertainty is not None else (spec_ctrl_unc if spec_ctrl_unc is not None else 0.0))
     spec_plant_unc = getattr(spec, "plant_param_uncertainty", None)
     plant_unc = float(args.plant_uncertainty if args.plant_uncertainty is not None else (spec_plant_unc if spec_plant_unc is not None else 0.20))
@@ -591,32 +950,44 @@ def main() -> int:
         # Infer from legacy Stage 4 intrinsic_audit_pre.track_ref_traj if available
         inferred = False
         if raw_oracle_targets:
-            pre_tgts = ((raw_entries[0].get("intrinsic_audit_pre") or {}).get("targets")) or {}
-            for tgt in spec.objective.targets:
-                tr = (pre_tgts.get(tgt.name) or {}).get("track_ref_traj")
-                if tr is not None and tgt.name in raw_oracle_targets:
-                    tr_arr = np.asarray(tr, dtype=np.float64)
-                    or_arr = raw_oracle_targets[tgt.name]
-                    if len(tr_arr) == len(or_arr) and np.allclose(tr_arr, or_arr, rtol=1e-3, atol=1e-3):
-                        inferred = True
-                    break
+            for ent in raw_entries:
+                pre_tgts = ((ent.get("intrinsic_audit_pre") or {}).get("targets")) or {}
+                if not pre_tgts:
+                    continue
+                for tgt in spec.objective.targets:
+                    tr = (pre_tgts.get(tgt.name) or {}).get("track_ref_traj")
+                    if tr is not None and tgt.name in raw_oracle_targets:
+                        tr_arr = np.asarray(tr, dtype=np.float64)
+                        or_arr = raw_oracle_targets[tgt.name]
+                        if len(tr_arr) == len(or_arr) and np.allclose(tr_arr, or_arr, rtol=1e-3, atol=1e-3):
+                            inferred = True
+                        break
+                break
         use_oracle_target = inferred
     oracle_targets = raw_oracle_targets if use_oracle_target else None
 
-    pairing_req = args.pairing_mode or str(getattr(spec.interface.library, "pairing_mode", "prefer"))
     matcher = PartMatcher(
         parts_lib,
         pairing_mode=pairing_req,
-        pin_parts=dict(getattr(spec.interface.library, "pin_parts", None) or {}),
-        exclude_parts=list(getattr(spec.interface.library, "exclude_parts", None) or []),
+        pin_parts=pin_parts,
+        exclude_parts=exclude_parts,
     )
+    catalog_hill_n = _build_catalog_hill_n_map(parts_lib)
 
     unique_constructs: Dict[str, Dict[str, Any]] = {}
-    n_bounds = spec.interface.library.hill_n_bounds
     for entry in raw_entries:
-        q_circ, bom, sig = matcher.quantize_circuit_dict(entry["theta_selected"], n_bounds)
+        q_circ, bom, sig = matcher.quantize_circuit_dict(entry["theta_selected"], spec_n_bounds)
+        q_circ, bom = _preserve_catalog_hill_n_and_flags(
+            q_circ=q_circ,
+            bom=bom,
+            cont_circ=entry["theta_selected"],
+            catalog_hill_n=catalog_hill_n,
+            lib_bounds=lib_bounds,
+            spec_n_bounds=spec_n_bounds,
+            clip_hill_n=bool(args.clip_hill_n),
+        )
         if sig not in unique_constructs or entry["pre_quant_loss"] < unique_constructs[sig]["pre_quant_loss"]:
-            unique_constructs[sig] = {**entry, "quantized_circuit": normalize_circuit_dict(q_circ), "bom": bom}
+            unique_constructs[sig] = {**entry, "quantized_circuit": q_circ, "bom": bom}
 
     plant_sim = PlantSimulator(spec)
     cl_sim = ClosedLoopSimulator(spec, plant_sim, activate_gain=act_gain, srna_deg_rate=srna_deg)
@@ -701,11 +1072,36 @@ def main() -> int:
         item["extrinsic_audit_post_denoise"] = post_bundle
 
     total_fallbacks = sum(int(r["bill_of_materials"].get("fallback_count", 0)) for r in pareto_front)
+    total_oor_edges = sum(int(r["bill_of_materials"].get("out_of_range_edge_count", 0)) for r in pareto_front)
+    library_summary = {
+        "library_version": str(loaded_ver) if loaded_ver else None,
+        "base_path": str(args.parts) if args.parts else None,
+        "extra_parts_lib": extra_paths,
+        "replace_base": replace_base,
+        "exclude_parts": exclude_parts,
+        "pin_parts": pin_parts,
+        "pairing_mode": str(getattr(matcher, "pairing_mode", pairing_req)),
+        "available_families": list(lib_bounds.available_families),
+        "has_sensor_interfaces": bool(lib_bounds.has_sensor_interfaces),
+        "sequestration_allowed": bool(lib_bounds.sequestration_allowed),
+        "k_seq_bounds": list(lib_bounds.k_seq_bounds) if lib_bounds.k_seq_bounds is not None else None,
+        "family_bounds": {
+            fam: {k: list(v) for k, v in fdict.items()}
+            for fam, fdict in (lib_bounds.family_bounds or {}).items()
+        },
+        "interface_k_bounds": {k: list(v) for k, v in (lib_bounds.interface_k_bounds or {}).items()},
+        "interface_n_bounds": {k: list(v) for k, v in (lib_bounds.interface_n_bounds or {}).items()},
+        "clip_hill_n": bool(args.clip_hill_n),
+    }
     audit_settings = {
         "design_mode": str(spec.interface.design_mode),
         "pairing_mode": str(getattr(matcher, "pairing_mode", pairing_req)),
         "cell_failure_mode": str(spec.objective.cell_failure_mode),
         "extra_parts": extra_paths,
+        "replace_base": replace_base,
+        "exclude_parts": exclude_parts,
+        "library": library_summary,
+        "seed": int(args.seed),
         "n_final_cells": n_final_cells,
         "plant_uncertainty": plant_unc,
         "ctrl_uncertainty": ctrl_unc,
@@ -717,6 +1113,7 @@ def main() -> int:
         "unique_part_matched_constructs": len(audited_records),
         "pareto_front_size": len(pareto_front),
         "pareto_fallback_edges": total_fallbacks,
+        "pareto_out_of_range_edges": total_oor_edges,
         "elapsed_sec": round(time.perf_counter() - t0, 2),
     }
 
@@ -737,7 +1134,8 @@ def main() -> int:
 
     print(
         f"=== TRISMEGISTUS Stage 5 Done [{audit_settings['design_mode']} | pairing={audit_settings['pairing_mode']}] | "
-        f"{len(audited_records)} unique -> {len(pareto_front)} Pareto ({audit_settings['elapsed_sec']}s) ==="
+        f"{len(audited_records)} unique -> {len(pareto_front)} Pareto "
+        f"(fb={total_fallbacks}, oor={total_oor_edges}, {audit_settings['elapsed_sec']}s) ==="
     )
     for item in pareto_front:
         fm, c = item["final_metrics"], item["node_composition"]

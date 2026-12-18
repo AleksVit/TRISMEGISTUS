@@ -13,10 +13,11 @@ process VALIDATE_AND_OPENLOOP {
     path "openloop_baseline.json", emit: baseline
 
     script:
+    def parts_flag = parts_lib ? "--parts '${parts_lib}'" : ""
     """
     validate_spec.py \\
         --config ${spec_file} \\
-        --parts ${parts_lib} \\
+        ${parts_flag} \\
         --n-cells ${params.openloop_cells} \\
         --grid-points ${params.grid_points} \\
         --out-spec validated_spec.json \\
@@ -54,18 +55,46 @@ process TRAIN_SUPERGRAPH {
 
     input:
     tuple path(spec), path(oracle), path(corridors)
+    path parts_lib
+    path extra_parts
 
     output:
     tuple path(spec), path(oracle), path(corridors), path("supergraph_candidates.json"), emit: candidates_bundle
     path "supergraph_report.md", emit: report
 
     script:
-    def oracle_tgt_flag = params.use_oracle_target ? "--use-oracle-target" : ""
-    def max_port_flag   = params.max_portfolios ? "--max-portfolios ${params.max_portfolios}" : ""
+    def parts_flag = parts_lib ? "--parts '${parts_lib}'" : ""
+    def extra_list = (extra_parts instanceof Collection)
+        ? extra_parts.findAll { it }
+        : (extra_parts ? [extra_parts] : [])
+    def extra_flag = extra_list
+        ? "--extra-parts ${extra_list.collect { "'${it}'" }.join(' ')}"
+        : ""
+    def replace_flag = (params.replace_base == null)
+        ? ""
+        : (params.replace_base ? "--replace-base" : "--no-replace-base")
+    def exclude_list = (params.exclude_parts instanceof Collection)
+        ? params.exclude_parts.collect { it.toString().trim() }.findAll { it }
+        : (params.exclude_parts ? params.exclude_parts.toString().split(/[,;\s]+/).collect { it.trim() }.findAll { it } : [])
+    def exclude_flag = exclude_list
+        ? "--exclude-parts ${exclude_list.collect { "'${it}'" }.join(' ')}"
+        : ""
+    def pairing_flag       = params.pairing_mode ? "--pairing-mode ${params.pairing_mode}" : ""
+    def bounds_margin_flag = (params.bounds_log_margin != null) ? "--bounds-log-margin ${params.bounds_log_margin}" : ""
+    def oracle_tgt_flag    = params.use_oracle_target ? "--use-oracle-target" : ""
+    def max_port_flag      = (params.max_portfolios != null && params.max_portfolios.toInteger() > 0)
+        ? "--max-portfolios ${params.max_portfolios}"
+        : ""
     """
     train_supergraph.py \\
         --spec ${spec} \\
         --oracle ${oracle} \\
+        ${parts_flag} \\
+        ${extra_flag} \\
+        ${replace_flag} \\
+        ${exclude_flag} \\
+        ${pairing_flag} \\
+        ${bounds_margin_flag} \\
         ${oracle_tgt_flag} \\
         --grid-points ${params.grid_points} \\
         --profile ${params.supergraph_profile} \\
@@ -84,12 +113,26 @@ process DENOISE_CONTROLLER {
 
     input:
     tuple path(spec), path(oracle), path(corridors), path(s3_candidates)
+    path parts_lib
+    path extra_parts
 
     output:
     tuple path(spec), path(oracle), path(corridors), path("denoised_candidates.json"), emit: denoised_bundle
     path "denoising_report.md", emit: report
 
     script:
+    def parts_flag = parts_lib ? "--parts '${parts_lib}'" : ""
+    def extra_list = (extra_parts instanceof Collection)
+        ? extra_parts.findAll { it }
+        : (extra_parts ? [extra_parts] : [])
+    def extra_flag = extra_list
+        ? "--extra-parts ${extra_list.collect { "'${it}'" }.join(' ')}"
+        : ""
+    def k_weight_flag = (params.k_bound_weight != null) ? "--k-bound-weight ${params.k_bound_weight}" : ""
+    def k_margin_flag = (params.k_bound_margin != null) ? "--k-bound-margin ${params.k_bound_margin}" : ""
+    def oracle_tgt_flag = (params.use_oracle_target == null)
+        ? ""
+        : (params.use_oracle_target ? "--use-oracle-target" : "--no-use-oracle-target")
     def skip_lna_flag = params.skip_lna ? "--no-lna" : ""
     def skip_all_flag = params.skip_denoising ? "--skip-denoising" : ""
     """
@@ -97,6 +140,11 @@ process DENOISE_CONTROLLER {
         --spec ${spec} \\
         --candidates ${s3_candidates} \\
         --oracle ${oracle} \\
+        ${parts_flag} \\
+        ${extra_flag} \\
+        ${k_weight_flag} \\
+        ${k_margin_flag} \\
+        ${oracle_tgt_flag} \\
         --top-k ${params.denoise_top_k} \\
         --lna-steps ${params.lna_steps} \\
         --crn-cells ${params.crn_cells} \\
@@ -126,20 +174,36 @@ process PARETO_PART_AUDIT {
 
     script:
     def denoised_flag = denoised_json ? "--denoised ${denoised_json}" : ""
-    def extra_list = (extra_parts instanceof Collection)
+    def parts_flag    = parts_lib ? "--parts '${parts_lib}'" : ""
+    def extra_list    = (extra_parts instanceof Collection)
         ? extra_parts.findAll { it }
         : (extra_parts ? [extra_parts] : [])
     def extra_flag = extra_list
         ? "--extra-parts ${extra_list.collect { "'${it}'" }.join(' ')}"
         : ""
-    def pairing_flag = params.pairing_mode ? "--pairing-mode ${params.pairing_mode}" : ""
+    def replace_flag = (params.replace_base == null)
+        ? ""
+        : (params.replace_base ? "--replace-base" : "--no-replace-base")
+    def exclude_list = (params.exclude_parts instanceof Collection)
+        ? params.exclude_parts.collect { it.toString().trim() }.findAll { it }
+        : (params.exclude_parts ? params.exclude_parts.toString().split(/[,;\s]+/).collect { it.trim() }.findAll { it } : [])
+    def exclude_flag = exclude_list
+        ? "--exclude-parts ${exclude_list.collect { "'${it}'" }.join(' ')}"
+        : ""
+    def pairing_flag       = params.pairing_mode ? "--pairing-mode ${params.pairing_mode}" : ""
+    def bounds_margin_flag = (params.bounds_log_margin != null) ? "--bounds-log-margin ${params.bounds_log_margin}" : ""
+    def clip_hill_n_flag   = params.clip_hill_n ? "--clip-hill-n" : ""
     """
     pareto_audit.py \\
         --spec ${spec} \\
         --oracle ${oracle} \\
-        --parts ${parts_lib} \\
+        ${parts_flag} \\
         ${extra_flag} \\
+        ${replace_flag} \\
+        ${exclude_flag} \\
         ${pairing_flag} \\
+        ${bounds_margin_flag} \\
+        ${clip_hill_n_flag} \\
         ${denoised_flag} \\
         --n-final-cells ${params.n_final_cells} \\
         --plant-uncertainty ${params.plant_uncertainty} \\
@@ -159,13 +223,23 @@ process PARETO_PART_AUDIT {
 }
 
 workflow {
-    spec_ch  = Channel.fromPath(params.config, checkIfExists: true)
-    parts_ch = Channel.fromPath(params.parts_lib, checkIfExists: true).first()
-    def extra_list = params.extra_parts
-        ? params.extra_parts.toString().split(',').collect { it.trim() }.findAll { it }
-        : []
-    extra_parts_ch = extra_list
-        ? Channel.fromPath(extra_list, checkIfExists: true).collect()
+    def extra_paths = (params.extra_parts instanceof Collection)
+        ? params.extra_parts.collect { it.toString().trim() }.findAll { it }
+        : (params.extra_parts ? params.extra_parts.toString().split(',').collect { it.trim() }.findAll { it } : [])
+
+    if (!params.parts_lib && !extra_paths) {
+        error "Specify --parts_lib and/or --extra_parts (with --replace_base true)."
+    }
+    if (params.replace_base == true && !extra_paths) {
+        error "--replace_base true requires --extra_parts to be provided."
+    }
+
+    spec_ch = Channel.fromPath(params.config, checkIfExists: true)
+    parts_ch = params.parts_lib
+        ? Channel.fromPath(params.parts_lib, checkIfExists: true).first()
+        : Channel.value([])
+    extra_parts_ch = extra_paths
+        ? Channel.fromPath(extra_paths, checkIfExists: true).collect()
         : Channel.value([])
 
     VALIDATE_AND_OPENLOOP(spec_ch, parts_ch)
@@ -179,8 +253,8 @@ workflow {
         evolve:   true
     }
 
-    TRAIN_SUPERGRAPH(oracle_branched.evolve)
-    DENOISE_CONTROLLER(TRAIN_SUPERGRAPH.out.candidates_bundle)
+    TRAIN_SUPERGRAPH(oracle_branched.evolve, parts_ch, extra_parts_ch)
+    DENOISE_CONTROLLER(TRAIN_SUPERGRAPH.out.candidates_bundle, parts_ch, extra_parts_ch)
 
     evaluate_audit_ch = oracle_branched.evaluate
         .map { spec, oracle, corridors -> tuple(spec, oracle, corridors, []) }

@@ -3,11 +3,25 @@ TRISMEGISTUS — Differentiable Hill-Basis Controller Supergraph (JAX/Diffrax).
 
 Design contracts prepared for future layer growth / auto_grow:
   1. layer_id (default=0) on every node spec and exported ControllerCircuit JSON.
-  2. Centralized build_adjacency_mask(nodes, sensors, actuators, mode="flat").
-  3. from_state(prev_topo, prev_raw, add_nodes=..., ...) copying learned weights
-     and initializing new nodes with tiny asymmetric outgoing weights (~1e-3).
+  2. Centralized build_adjacency_mask(nodes, sensors, actuators, mode="flat", ...).
+  3. from_state(prev_topo, prev_raw, add_nodes=..., ...) copying learned weights,
+     preserving library bounds, and initializing new nodes with tiny asymmetric
+     outgoing weights (~1e-3).
   4. Pruned output strictly matches the standard {"nodes", "edges", "sequestration"}
      JSON contract consumed by Stage 4 (denoise) and Stage 5 (pareto_audit).
+
+Library-driven constraints (user library first, built-in constants only as fallback):
+  - Node bounds (tau_min, alpha_0, alpha_max) and default host loads (w_tx, w_tl)
+    are derived from the user's filtered library via resolve_library_bounds(...).
+  - Edge bounds (log_k_half, hill_n) are per-source (n_src, 1) arrays derived from
+    tf_promoter_interfaces / srna_target_interfaces (and optional sensor_interfaces),
+    with hill_n intersected against spec.interface.library.hill_n_bounds.
+  - Empty families, missing interface pools, optional protein/sensor `modes`, and
+    absent/empty `sequestration_parts` are reflected directly in AdjacencyMasks.
+  - Optional smooth table-distance penalty (`lambda_part_snap`, default 0.0) pulls
+    active nodes/edges toward real discrete entries of the user's library table.
+  - SupergraphConstraints (`val_*`) continues to bypass box bounds via jnp.where,
+    preserving exact kinetics for lock="all" seed parts outside the active pool.
 """
 
 from __future__ import annotations
@@ -15,9 +29,10 @@ from __future__ import annotations
 import hashlib
 import itertools
 import json
+import math
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 import jax
 
@@ -28,7 +43,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from lib import sim_kernels as _sk
-from lib.plant_autodiff import CompiledPlant, DT_MIN_TO_H, compute_dtmax
+from lib.plant_autodiff import CompiledPlant, DT_MIN_TO_H
 from lib.spec import ProblemSpec
 
 # Align defaults with sim_kernels if exported there; otherwise safe biophysical defaults.
@@ -38,6 +53,7 @@ DEFAULT_SRNA_DEG_RATE: float = float(
 )
 DEFAULT_K_SEQ_MAX: float = 1.0  # 1 / (molecules * hour)
 
+# Fallback bounds used ONLY when no user library / LibraryBounds / PartsCatalog is supplied.
 FAMILY_BOUNDS: Dict[str, Dict[str, Tuple[float, float]]] = {
     "srna": {
         "tau_min": (2.0, 8.5),
@@ -58,7 +74,531 @@ FAMILY_HOST_LOAD: Dict[str, Tuple[float, float]] = {
 
 
 # =============================================================================
-# 1. TOPOLOGY, LAYER_ID & CENTRALIZED BIOPHYSICAL MASK BUILDER
+# 1. LIBRARY BOUNDS RESOLUTION (LIBRARY-AGNOSTIC, USER-FIRST)
+# =============================================================================
+
+@dataclass(frozen=True)
+class ResolvedLibraryBounds:
+    """Normalized view of bounds, host loads, masks, and optional part tables."""
+    source: str                                            # "library_bounds" | "parts_catalog" | "parts_lib" | "fallback_defaults"
+    family_bounds: Dict[str, Dict[str, Tuple[float, float]]]
+    family_host_load: Dict[str, Tuple[float, float]]
+    interface_k_bounds: Dict[str, Tuple[float, float]]     # "protein" | "srna"
+    interface_n_bounds: Dict[str, Tuple[float, float]]     # "protein" | "srna"
+    sensor_k_bounds: Optional[Tuple[float, float]]
+    sensor_n_bounds: Optional[Tuple[float, float]]
+    sequestration_k_bounds: Optional[Tuple[float, float]]
+    available_families: Tuple[str, ...]
+    has_tf_interfaces: bool
+    has_srna_interfaces: bool
+    allow_protein_activate: bool
+    allow_protein_repress: bool
+    allow_sensor_activate: bool
+    allow_sensor_repress: bool
+    allow_sequestration: bool
+    node_part_tables: Dict[str, Tuple[np.ndarray, np.ndarray]]   # fam -> (table (M,3), scales (3,))
+    iface_tables: Dict[str, Tuple[np.ndarray, np.ndarray]]       # fam -> (table (K,2), scales (2,))
+    sensor_iface_table: Optional[Tuple[np.ndarray, np.ndarray]]  # (table (K,2), scales (2,))
+    seq_k_table: Optional[Tuple[np.ndarray, np.ndarray]]         # (log_k (S,), scale (1,))
+    warnings: Tuple[str, ...] = ()
+
+
+def _expand_log_bounds(lo: float, hi: float, log_margin: float, allow_zero_lo: bool = False) -> Tuple[float, float]:
+    lo_f = float(lo)
+    hi_f = float(hi)
+    if allow_zero_lo:
+        lo_f = max(lo_f, 0.0)
+        hi_f = max(hi_f, lo_f)
+    else:
+        lo_f = max(lo_f, 1e-9)
+        hi_f = max(hi_f, lo_f)
+    if log_margin <= 0.0:
+        return lo_f, hi_f
+    factor = math.exp(float(log_margin))
+    return lo_f / factor, hi_f * factor
+
+
+def _intersect_bounds(
+    a: Tuple[float, float],
+    b: Optional[Tuple[float, float]],
+    label: str,
+) -> Tuple[float, float]:
+    if b is None:
+        return (float(a[0]), float(a[1]))
+    lo = max(float(a[0]), float(b[0]))
+    hi = min(float(a[1]), float(b[1]))
+    if lo > hi:
+        raise ValueError(
+            f"Library {label} range ({float(a[0]):.4g}, {float(a[1]):.4g}) does not intersect "
+            f"spec hill_n_bounds ({float(b[0]):.4g}, {float(b[1]):.4g})."
+        )
+    return lo, hi
+
+
+def _collect_part_ids(pin_parts: Optional[Any]) -> Set[str]:
+    if not pin_parts:
+        return set()
+    if isinstance(pin_parts, Mapping):
+        out: Set[str] = set()
+        for v in pin_parts.values():
+            if isinstance(v, str) and v.strip():
+                out.add(v.strip())
+            elif isinstance(v, Mapping) and v.get("part_id"):
+                out.add(str(v["part_id"]).strip())
+        return out
+    return {str(x).strip() for x in pin_parts if x}
+
+
+def _filter_items(
+    items: Optional[Sequence[Mapping[str, Any]]],
+    excluded: Set[str],
+    pinned_ids: Set[str],
+) -> List[Mapping[str, Any]]:
+    if not items:
+        return []
+    keep_out = excluded - pinned_ids
+    return [it for it in items if str(it.get("part_id") or "") not in keep_out]
+
+
+def _minmax_field(
+    items: Sequence[Mapping[str, Any]],
+    field_name: str,
+    allow_zero: bool = False,
+) -> Optional[Tuple[float, float]]:
+    vals: List[float] = []
+    for it in items:
+        raw = it.get(field_name)
+        if raw is None:
+            continue
+        val = float(raw)
+        if (allow_zero and val >= 0.0) or (not allow_zero and val > 0.0):
+            vals.append(val)
+    return (min(vals), max(vals)) if vals else None
+
+
+def _median_host_load(items: Sequence[Mapping[str, Any]], family: str) -> Tuple[float, float]:
+    fallback = FAMILY_HOST_LOAD[family]
+    if not items:
+        return fallback
+    w_tx = sorted(float(it.get("w_tx", fallback[0]) or 0.0) for it in items)
+    w_tl = sorted(float(it.get("w_tl", fallback[1]) or 0.0) for it in items)
+    mid = len(items) // 2
+    return (w_tx[mid], w_tl[mid])
+
+
+def _resolve_modes(items: Sequence[Mapping[str, Any]]) -> Tuple[bool, bool]:
+    """
+    If no item declares `modes`, both activate and repress remain enabled.
+    If some items declare `modes`, omitted items still allow both (safe partial annotation).
+    """
+    if not items:
+        return True, True
+    if not any("modes" in it and it.get("modes") is not None for it in items):
+        return True, True
+    allow_act = False
+    allow_rep = False
+    for it in items:
+        raw_modes = it.get("modes")
+        if raw_modes is None:
+            allow_act = True
+            allow_rep = True
+            continue
+        mode_set = {str(m).strip().lower() for m in raw_modes if m is not None}
+        if "activate" in mode_set or "activation" in mode_set or "+" in mode_set:
+            allow_act = True
+        if "repress" in mode_set or "repression" in mode_set or "-" in mode_set:
+            allow_rep = True
+    return allow_act, allow_rep
+
+
+def _build_node_part_table(items: Sequence[Mapping[str, Any]]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    rows: List[List[float]] = []
+    for it in items:
+        tau = it.get("tau_min")
+        a0 = it.get("alpha_0")
+        am = it.get("alpha_max")
+        if tau is None or a0 is None or am is None:
+            continue
+        tau_f, a0_f, am_f = float(tau), float(a0), float(am)
+        if tau_f <= 0.0 or a0_f < 0.0 or am_f <= 0.0:
+            continue
+        rows.append([math.log(tau_f), math.log(a0_f + 1e-3), math.log(am_f)])
+    if not rows:
+        return None
+    tbl = np.asarray(rows, dtype=np.float64)
+    scales = np.maximum(np.ptp(tbl, axis=0), 0.15)
+    return tbl, scales
+
+
+def _build_iface_table(items: Sequence[Mapping[str, Any]]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    rows: List[List[float]] = []
+    for it in items:
+        kh = it.get("k_half")
+        hn = it.get("hill_n")
+        if kh is None or hn is None:
+            continue
+        kh_f, hn_f = float(kh), float(hn)
+        if kh_f <= 0.0 or hn_f <= 0.0:
+            continue
+        rows.append([math.log(kh_f), hn_f])
+    if not rows:
+        return None
+    tbl = np.asarray(rows, dtype=np.float64)
+    scales = np.maximum(np.ptp(tbl, axis=0), np.array([0.25, 0.25], dtype=np.float64))
+    return tbl, scales
+
+
+def _build_seq_table(items: Sequence[Mapping[str, Any]]) -> Optional[Tuple[np.ndarray, np.ndarray]]:
+    vals: List[float] = []
+    for it in items:
+        raw = it.get("k_seq")
+        if raw is None:
+            continue
+        v = float(raw)
+        if v > 0.0:
+            vals.append(math.log(v))
+    if not vals:
+        return None
+    arr = np.asarray(vals, dtype=np.float64)
+    scale = np.array([max(float(np.ptp(arr)), 0.25)], dtype=np.float64)
+    return arr, scale
+
+
+def _extract_edge_bounds_attr(obj: Any, family: str) -> Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]:
+    """Reads optional `edge_bounds[family]` / `EdgeParamBounds` from a LibraryBounds object."""
+    eb = getattr(obj, "edge_bounds", None)
+    if not isinstance(eb, Mapping) or family not in eb:
+        return None, None
+    entry = eb[family]
+    if isinstance(entry, Mapping):
+        kb = entry.get("k_half")
+        nb = entry.get("hill_n")
+    else:
+        kb = getattr(entry, "k_half", None) or getattr(entry, "k_bounds", None)
+        nb = getattr(entry, "hill_n", None) or getattr(entry, "n_bounds", None)
+    k_out = (float(kb[0]), float(kb[1])) if kb is not None else None
+    n_out = (float(nb[0]), float(nb[1])) if nb is not None else None
+    return k_out, n_out
+
+
+def _pair_or_none(val: Any) -> Optional[Tuple[float, float]]:
+    if val is None:
+        return None
+    if isinstance(val, (tuple, list)) and len(val) == 2 and val[0] is not None and val[1] is not None:
+        return (float(val[0]), float(val[1]))
+    return None
+
+
+def resolve_library_bounds(
+    spec_hill_n_bounds: Tuple[float, float],
+    library_bounds: Optional[Any] = None,
+    parts_catalog: Optional[Any] = None,
+    parts_lib: Optional[Mapping[str, Any]] = None,
+    exclude_parts: Optional[Iterable[str]] = None,
+    pin_parts: Optional[Any] = None,
+    strict_library_features: bool = False,
+) -> ResolvedLibraryBounds:
+    """
+    Normalizes bounds from whichever library object the caller supplies:
+      1. `library_bounds` (e.g., LibraryBounds from lib.parts_lib)
+      2. `parts_catalog` (e.g., PartsCatalog from lib.parts_lib)
+      3. `parts_lib` (raw parsed JSON dict)
+      4. fallback built-in FAMILY_BOUNDS / FAMILY_HOST_LOAD when none are provided.
+
+    When both `library_bounds` and `parts_catalog`/`parts_lib` are provided,
+    `library_bounds` supplies the authoritative numeric bounds while catalog/dict
+    enriches optional `modes`, `sequestration_parts`, `sensor_interfaces`, and
+    discrete part tables for `lambda_part_snap`.
+    """
+    warnings: List[str] = []
+    if library_bounds is None and parts_catalog is None and parts_lib is None:
+        return ResolvedLibraryBounds(
+            source="fallback_defaults",
+            family_bounds={k: dict(v) for k, v in FAMILY_BOUNDS.items()},
+            family_host_load=dict(FAMILY_HOST_LOAD),
+            interface_k_bounds={},
+            interface_n_bounds={},
+            sensor_k_bounds=None,
+            sensor_n_bounds=None,
+            sequestration_k_bounds=None,
+            available_families=("protein", "srna"),
+            has_tf_interfaces=True,
+            has_srna_interfaces=True,
+            allow_protein_activate=True,
+            allow_protein_repress=True,
+            allow_sensor_activate=True,
+            allow_sensor_repress=True,
+            allow_sequestration=True,
+            node_part_tables={},
+            iface_tables={},
+            sensor_iface_table=None,
+            seq_k_table=None,
+            warnings=(),
+        )
+
+    excluded = {str(x) for x in (exclude_parts or ())}
+    pinned_ids = _collect_part_ids(pin_parts)
+
+    # Pull raw item lists from parts_lib / parts_catalog / library_bounds if available.
+    def _raw_list_from_sources(dict_keys: Tuple[str, ...], attr_names: Tuple[str, ...]) -> Tuple[bool, List[Mapping[str, Any]]]:
+        if isinstance(parts_lib, Mapping):
+            for dk in dict_keys:
+                if dk in parts_lib and parts_lib[dk] is not None:
+                    return True, _filter_items(parts_lib[dk], excluded, pinned_ids)
+        for src_obj in (parts_catalog, library_bounds):
+            if src_obj is None:
+                continue
+            for an in attr_names:
+                val = getattr(src_obj, an, None)
+                if val is not None:
+                    return True, _filter_items(val, excluded, pinned_ids)
+        return False, []
+
+    has_prot_list, prot_items = _raw_list_from_sources(("protein_parts",), ("protein_parts",))
+    has_srna_list, srna_items = _raw_list_from_sources(("srna_parts",), ("srna_parts",))
+    has_tf_if_list, tf_if_items = _raw_list_from_sources(
+        ("tf_promoter_interfaces", "regulatory_interfaces"),
+        ("tf_interfaces", "tf_promoter_interfaces"),
+    )
+    has_srna_if_list, srna_if_items = _raw_list_from_sources(
+        ("srna_target_interfaces", "regulatory_interfaces"),
+        ("srna_interfaces", "srna_target_interfaces"),
+    )
+    has_sensor_if_list, sensor_if_items = _raw_list_from_sources(
+        ("sensor_interfaces",),
+        ("sensor_interfaces",),
+    )
+    has_seq_list, seq_items = _raw_list_from_sources(
+        ("sequestration_parts",),
+        ("sequestration_parts",),
+    )
+
+    family_bounds: Dict[str, Dict[str, Tuple[float, float]]] = {}
+    family_host_load: Dict[str, Tuple[float, float]] = {}
+    interface_k_bounds: Dict[str, Tuple[float, float]] = {}
+    interface_n_bounds: Dict[str, Tuple[float, float]] = {}
+    node_part_tables: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    iface_tables: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
+    available: List[str] = []
+
+    if library_bounds is not None:
+        source = "library_bounds"
+        lb_fb = getattr(library_bounds, "family_bounds", None) or {}
+        lb_hl = getattr(library_bounds, "family_host_load", None) or {}
+        lb_ik = getattr(library_bounds, "interface_k_bounds", None) or {}
+        lb_in = getattr(library_bounds, "interface_n_bounds", None) or {}
+        lb_avail = getattr(library_bounds, "available_families", None)
+
+        for fam, items in (("protein", prot_items), ("srna", srna_items)):
+            if fam in lb_fb:
+                fb_entry = lb_fb[fam]
+                family_bounds[fam] = {
+                    "tau_min": (float(fb_entry["tau_min"][0]), float(fb_entry["tau_min"][1])),
+                    "alpha_0": (float(fb_entry["alpha_0"][0]), float(fb_entry["alpha_0"][1])),
+                    "alpha_max": (float(fb_entry["alpha_max"][0]), float(fb_entry["alpha_max"][1])),
+                }
+            if fam in lb_hl:
+                family_host_load[fam] = (float(lb_hl[fam][0]), float(lb_hl[fam][1]))
+            elif fam in family_bounds:
+                family_host_load[fam] = _median_host_load(items, fam)
+            if items:
+                tbl = _build_node_part_table(items)
+                if tbl is not None:
+                    node_part_tables[fam] = tbl
+
+        if lb_avail is not None:
+            available = [str(f) for f in lb_avail]
+        else:
+            available = [f for f in ("protein", "srna") if f in family_bounds]
+
+        for fam, items in (("protein", tf_if_items), ("srna", srna_if_items)):
+            eb_k, eb_n = _extract_edge_bounds_attr(library_bounds, fam)
+            k_pair = _pair_or_none(lb_ik.get(fam)) or eb_k
+            n_pair = _pair_or_none(lb_in.get(fam)) or eb_n
+            if k_pair is not None:
+                interface_k_bounds[fam] = k_pair
+            if n_pair is not None:
+                interface_n_bounds[fam] = _intersect_bounds(n_pair, spec_hill_n_bounds, f"{fam} hill_n")
+            if items:
+                itbl = _build_iface_table(items)
+                if itbl is not None:
+                    iface_tables[fam] = itbl
+
+        # Optional sensor bounds on LibraryBounds
+        eb_sk, eb_sn = _extract_edge_bounds_attr(library_bounds, "sensor")
+        sensor_k_bounds = _pair_or_none(getattr(library_bounds, "sensor_k_bounds", None)) or eb_sk
+        raw_sn = _pair_or_none(getattr(library_bounds, "sensor_n_bounds", None)) or eb_sn
+        sensor_n_bounds = (
+            _intersect_bounds(raw_sn, spec_hill_n_bounds, "sensor hill_n") if raw_sn is not None else None
+        )
+
+        # Optional sequestration bounds on LibraryBounds
+        seq_k_bounds = _pair_or_none(getattr(library_bounds, "sequestration_k_bounds", None))
+        lb_kseq_max = getattr(library_bounds, "k_seq_max", None)
+        if seq_k_bounds is None and lb_kseq_max is not None and float(lb_kseq_max) > 0.0:
+            seq_k_bounds = (min(1e-4, float(lb_kseq_max)), float(lb_kseq_max))
+    else:
+        source = "parts_catalog" if parts_catalog is not None else "parts_lib"
+        get_nb = getattr(parts_catalog, "get_node_param_bounds", None) if parts_catalog is not None else None
+        get_eb = getattr(parts_catalog, "get_edge_param_bounds", None) if parts_catalog is not None else None
+
+        for fam, has_list, items in (
+            ("protein", has_prot_list, prot_items),
+            ("srna", has_srna_list, srna_items),
+        ):
+            nb_dict: Dict[str, Optional[Tuple[float, float]]] = {}
+            if callable(get_nb):
+                nb_dict = get_nb(fam) or {}
+            elif has_list and items:
+                nb_dict = {
+                    "tau_min": _minmax_field(items, "tau_min", allow_zero=False),
+                    "alpha_0": _minmax_field(items, "alpha_0", allow_zero=True),
+                    "alpha_max": _minmax_field(items, "alpha_max", allow_zero=False),
+                }
+            if has_list and not items:
+                continue
+            if all(nb_dict.get(k) is not None for k in ("tau_min", "alpha_0", "alpha_max")):
+                available.append(fam)
+                family_bounds[fam] = {
+                    "tau_min": nb_dict["tau_min"],  # type: ignore[assignment]
+                    "alpha_0": nb_dict["alpha_0"],  # type: ignore[assignment]
+                    "alpha_max": nb_dict["alpha_max"],  # type: ignore[assignment]
+                }
+                family_host_load[fam] = _median_host_load(items, fam)
+                if items:
+                    tbl = _build_node_part_table(items)
+                    if tbl is not None:
+                        node_part_tables[fam] = tbl
+
+        for fam, has_list, items in (
+            ("protein", has_tf_if_list, tf_if_items),
+            ("srna", has_srna_if_list, srna_if_items),
+        ):
+            eb_dict: Dict[str, Optional[Tuple[float, float]]] = {}
+            if callable(get_eb):
+                eb_dict = get_eb(fam) or {}
+            elif has_list and items:
+                eb_dict = {
+                    "k_half": _minmax_field(items, "k_half", allow_zero=False),
+                    "hill_n": _minmax_field(items, "hill_n", allow_zero=False),
+                }
+            if eb_dict.get("k_half") is not None:
+                interface_k_bounds[fam] = eb_dict["k_half"]  # type: ignore[assignment]
+            if eb_dict.get("hill_n") is not None:
+                interface_n_bounds[fam] = _intersect_bounds(
+                    eb_dict["hill_n"],  # type: ignore[arg-type]
+                    spec_hill_n_bounds,
+                    f"{fam} hill_n",
+                )
+            if items:
+                itbl = _build_iface_table(items)
+                if itbl is not None:
+                    iface_tables[fam] = itbl
+
+        sensor_k_bounds = None
+        sensor_n_bounds = None
+        seq_k_bounds = None
+
+    # Enrich sensor bounds from sensor_interfaces list if present
+    sensor_iface_table: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    if has_sensor_if_list and sensor_if_items:
+        sk_b = _minmax_field(sensor_if_items, "k_half", allow_zero=False)
+        sn_b = _minmax_field(sensor_if_items, "hill_n", allow_zero=False)
+        if sensor_k_bounds is None and sk_b is not None:
+            sensor_k_bounds = sk_b
+        if sensor_n_bounds is None and sn_b is not None:
+            sensor_n_bounds = _intersect_bounds(sn_b, spec_hill_n_bounds, "sensor hill_n")
+        sensor_iface_table = _build_iface_table(sensor_if_items)
+
+    # Enrich sequestration bounds from sequestration_parts list if present
+    seq_k_table: Optional[Tuple[np.ndarray, np.ndarray]] = None
+    if has_seq_list and seq_items:
+        qk_b = _minmax_field(seq_items, "k_seq", allow_zero=False)
+        if seq_k_bounds is None and qk_b is not None:
+            seq_k_bounds = qk_b
+        seq_k_table = _build_seq_table(seq_items)
+
+    if not available:
+        raise ValueError("Filtered user parts library contains neither 'protein' nor 'srna' parts.")
+
+    # Interface availability flags (honors optional flags on LibraryBounds too)
+    has_tf_interfaces = bool(
+        getattr(library_bounds, "has_tf_interfaces", None)
+        if getattr(library_bounds, "has_tf_interfaces", None) is not None
+        else ("protein" in interface_k_bounds or (has_tf_if_list and len(tf_if_items) > 0) or (not has_tf_if_list and "protein" in available))
+    )
+    has_srna_interfaces = bool(
+        getattr(library_bounds, "has_srna_interfaces", None)
+        if getattr(library_bounds, "has_srna_interfaces", None) is not None
+        else ("srna" in interface_k_bounds or (has_srna_if_list and len(srna_if_items) > 0) or (not has_srna_if_list and "srna" in available))
+    )
+
+    if "protein" in available and not has_tf_interfaces:
+        warnings.append("Protein parts are present, but tf_promoter_interfaces is empty; protein regulatory edges are masked off.")
+    if "srna" in available and not has_srna_interfaces:
+        warnings.append("sRNA parts are present, but srna_target_interfaces is empty; sRNA regulatory edges are masked off.")
+
+    # Regulation modes from protein_parts / sensor_interfaces (or optional attrs on LibraryBounds)
+    lb_pmodes = getattr(library_bounds, "protein_modes", None) or getattr(library_bounds, "allowed_protein_modes", None)
+    if lb_pmodes is not None:
+        mset = {str(m).strip().lower() for m in lb_pmodes}
+        allow_p_act = ("activate" in mset) or ("activation" in mset) or ("+" in mset)
+        allow_p_rep = ("repress" in mset) or ("repression" in mset) or ("-" in mset)
+    elif has_prot_list and prot_items:
+        allow_p_act, allow_p_rep = _resolve_modes(prot_items)
+    else:
+        allow_p_act, allow_p_rep = True, True
+
+    if has_sensor_if_list and sensor_if_items:
+        allow_s_act, allow_s_rep = _resolve_modes(sensor_if_items)
+    else:
+        allow_s_act, allow_s_rep = True, True
+
+    # Sequestration availability:
+    # - explicit empty `sequestration_parts: []` -> disabled
+    # - explicit non-empty `sequestration_parts` or `sequestration_k_bounds` -> enabled
+    # - key absent -> disabled only when strict_library_features=True
+    lb_has_seq = getattr(library_bounds, "has_sequestration", None)
+    if lb_has_seq is not None:
+        allow_seq = bool(lb_has_seq)
+    elif has_seq_list:
+        allow_seq = len(seq_items) > 0
+        if not allow_seq:
+            warnings.append("Library defines empty sequestration_parts; M_seq is disabled.")
+    elif seq_k_bounds is not None:
+        allow_seq = True
+    else:
+        allow_seq = not strict_library_features
+        if not allow_seq:
+            warnings.append("strict_library_features=True and no sequestration_parts found; M_seq is disabled.")
+
+    return ResolvedLibraryBounds(
+        source=source,
+        family_bounds=family_bounds,
+        family_host_load=family_host_load,
+        interface_k_bounds=interface_k_bounds,
+        interface_n_bounds=interface_n_bounds,
+        sensor_k_bounds=sensor_k_bounds,
+        sensor_n_bounds=sensor_n_bounds,
+        sequestration_k_bounds=seq_k_bounds,
+        available_families=tuple(available),
+        has_tf_interfaces=has_tf_interfaces,
+        has_srna_interfaces=has_srna_interfaces,
+        allow_protein_activate=allow_p_act,
+        allow_protein_repress=allow_p_rep,
+        allow_sensor_activate=allow_s_act,
+        allow_sensor_repress=allow_s_rep,
+        allow_sequestration=allow_seq,
+        node_part_tables=node_part_tables,
+        iface_tables=iface_tables,
+        sensor_iface_table=sensor_iface_table,
+        seq_k_table=seq_k_table,
+        warnings=tuple(warnings),
+    )
+
+
+# =============================================================================
+# 2. TOPOLOGY, LAYER_ID & CENTRALIZED BIOPHYSICAL MASK BUILDER
 # =============================================================================
 
 @dataclass(frozen=True)
@@ -105,14 +645,26 @@ def build_adjacency_mask(
     actuators: Sequence[Dict[str, Any]],
     mode: str = "flat",
     direct_sensor_actuation: bool = False,
+    *,
+    allow_protein_activate: bool = True,
+    allow_protein_repress: bool = True,
+    allow_srna_repress: bool = True,
+    allow_sequestration: bool = True,
+    allow_sensor_activate: bool = True,
+    allow_sensor_repress: bool = True,
+    has_protein_parts: bool = True,
+    has_srna_parts: bool = True,
+    has_tf_interfaces: bool = True,
+    has_srna_interfaces: bool = True,
 ) -> AdjacencyMasks:
     """
-    Single source of truth for biophysically permitted edges:
+    Single source of truth for biophysically and library-permitted edges:
       - sRNAs cannot activate transcriptional targets or self-regulate.
-      - sRNAs can repress protein nodes or drive 'srna_degrade' actuators.
-      - Proteins can activate/repress nodes (incl. self) and drive 'activate'/'repress' actuators.
+      - sRNAs can repress protein nodes or drive 'srna_degrade' actuators (if sRNA pool & interfaces exist).
+      - Proteins can activate/repress nodes (incl. self) and drive 'activate'/'repress' actuators
+        subject to library `modes` and presence of tf_promoter_interfaces.
       - Actuators always receive 'activate' edges (presence drives the actuator port).
-      - Sequestration M_seq is symmetric with zero diagonal.
+      - Sequestration M_seq is symmetric with zero diagonal (and zeroed if disallowed by library).
     """
     if mode != "flat":
         if mode == "layered":
@@ -134,38 +686,68 @@ def build_adjacency_mask(
     m_minus = np.zeros((n_src, n_dst), dtype=np.float64)
     m_seq = np.zeros((n_n, n_n), dtype=np.float64)
 
-    # Sensor -> controller nodes (both activation and repression allowed)
+    def _node_family_enabled(nd: SupergraphNodeConfig) -> bool:
+        return has_srna_parts if nd.family == "srna" else has_protein_parts
+
+    # Sensor -> controller nodes
     for si in range(n_s):
-        for nj in range(n_n):
-            m_plus[si, nj] = 1.0
-            m_minus[si, nj] = 1.0
+        for nj, dst_node in enumerate(nodes):
+            if not _node_family_enabled(dst_node):
+                continue
+            if allow_sensor_activate:
+                m_plus[si, nj] = 1.0
+            if allow_sensor_repress:
+                m_minus[si, nj] = 1.0
         if direct_sensor_actuation:
             for ai in range(n_a):
-                m_plus[si, n_n + ai] = 1.0
+                if allow_sensor_activate:
+                    m_plus[si, n_n + ai] = 1.0
 
     # Node -> node and node -> actuator
     for ni, src_node in enumerate(nodes):
+        if not _node_family_enabled(src_node):
+            continue
         s_idx = n_s + ni
         for nj, dst_node in enumerate(nodes):
+            if not _node_family_enabled(dst_node):
+                continue
             if src_node.family == "srna":
-                if ni != nj and dst_node.family == "protein":
+                if (
+                    has_srna_interfaces
+                    and allow_srna_repress
+                    and ni != nj
+                    and dst_node.family == "protein"
+                ):
                     m_minus[s_idx, nj] = 1.0
             else:
-                m_plus[s_idx, nj] = 1.0
-                m_minus[s_idx, nj] = 1.0
+                if has_tf_interfaces:
+                    if allow_protein_activate:
+                        m_plus[s_idx, nj] = 1.0
+                    if allow_protein_repress:
+                        m_minus[s_idx, nj] = 1.0
 
         for ai, act in enumerate(actuators):
             a_mode = act["mode"]
             if src_node.family == "srna" and a_mode == "srna_degrade":
-                m_plus[s_idx, n_n + ai] = 1.0
-            elif src_node.family == "protein" and a_mode in ("activate", "repress"):
-                m_plus[s_idx, n_n + ai] = 1.0
+                if has_srna_interfaces and allow_srna_repress:
+                    m_plus[s_idx, n_n + ai] = 1.0
+            elif src_node.family == "protein" and a_mode == "activate":
+                if has_tf_interfaces and allow_protein_activate:
+                    m_plus[s_idx, n_n + ai] = 1.0
+            elif src_node.family == "protein" and a_mode == "repress":
+                if has_tf_interfaces and allow_protein_repress:
+                    m_plus[s_idx, n_n + ai] = 1.0
 
-    # Sequestration (all distinct pairs i != j)
-    for i in range(n_n):
-        for j in range(i + 1, n_n):
-            m_seq[i, j] = 1.0
-            m_seq[j, i] = 1.0
+    # Sequestration (all distinct enabled pairs i != j)
+    if allow_sequestration:
+        for i in range(n_n):
+            if not _node_family_enabled(nodes[i]):
+                continue
+            for j in range(i + 1, n_n):
+                if not _node_family_enabled(nodes[j]):
+                    continue
+                m_seq[i, j] = 1.0
+                m_seq[j, i] = 1.0
 
     # Dual-actuation pairs targeting the exact same plant reaction
     dual_pairs: List[Tuple[int, int]] = []
@@ -190,20 +772,28 @@ def build_adjacency_mask(
     )
 
 
-def make_portfolio_nodes(n_protein: int, n_srna: int, layer_id: int = 0) -> Tuple[SupergraphNodeConfig, ...]:
+def make_portfolio_nodes(
+    n_protein: int,
+    n_srna: int,
+    layer_id: int = 0,
+    available_families: Optional[Sequence[str]] = None,
+) -> Tuple[SupergraphNodeConfig, ...]:
+    avail = set(available_families) if available_families is not None else {"protein", "srna"}
+    np_eff = int(n_protein) if "protein" in avail else 0
+    ns_eff = int(n_srna) if "srna" in avail else 0
     nodes: List[SupergraphNodeConfig] = []
     idx = 0
-    for _ in range(int(n_protein)):
+    for _ in range(max(np_eff, 0)):
         nodes.append(SupergraphNodeConfig(id=f"C{idx}", family="protein", layer_id=layer_id))
         idx += 1
-    for _ in range(int(n_srna)):
+    for _ in range(max(ns_eff, 0)):
         nodes.append(SupergraphNodeConfig(id=f"C{idx}", family="srna", layer_id=layer_id))
         idx += 1
     return tuple(nodes)
 
 
 # =============================================================================
-# 2. SUPERGRAPH TOPOLOGY & PARAMETER PYTREE
+# 3. SUPERGRAPH TOPOLOGY & PARAMETER PYTREE
 # =============================================================================
 
 @dataclass(frozen=True)
@@ -232,11 +822,35 @@ class SupergraphTopology:
 
     log_k_lo: jnp.ndarray     # (n_src, 1)
     log_k_hi: jnp.ndarray     # (n_src, 1)
-    hill_n_lo: float
-    hill_n_hi: float
+    hill_n_lo: jnp.ndarray    # (n_src, 1)  (changed from scalar float for per-source library bounds)
+    hill_n_hi: jnp.ndarray    # (n_src, 1)
     activate_gain: float
     srna_deg_rate: float
     k_seq_max: float
+
+    # Dynamic metadata & optional discrete tables for soft part snapping
+    c_clip_max: float = 2000.0
+    bounds_source: str = "fallback_defaults"
+    bounds_log_margin: float = 0.0
+    bound_sensors: bool = False
+    strict_library: bool = False
+    strict_library_features: bool = False
+    available_families: Tuple[str, ...] = ("protein", "srna")
+    allow_sequestration: bool = True
+    resolved_library: Optional[ResolvedLibraryBounds] = None
+
+    node_part_table_prot: Optional[jnp.ndarray] = None
+    node_part_scales_prot: Optional[jnp.ndarray] = None
+    node_part_table_srna: Optional[jnp.ndarray] = None
+    node_part_scales_srna: Optional[jnp.ndarray] = None
+    iface_table_prot: Optional[jnp.ndarray] = None
+    iface_scales_prot: Optional[jnp.ndarray] = None
+    iface_table_srna: Optional[jnp.ndarray] = None
+    iface_scales_srna: Optional[jnp.ndarray] = None
+    sensor_iface_table: Optional[jnp.ndarray] = None
+    sensor_iface_scales: Optional[jnp.ndarray] = None
+    seq_k_table: Optional[jnp.ndarray] = None
+    seq_k_scale: Optional[jnp.ndarray] = None
 
     @property
     def n_sensors(self) -> int:
@@ -260,6 +874,38 @@ class SupergraphTopology:
 
     def has_any_actuator_path(self) -> bool:
         return bool(np.sum(self.masks.M_plus[:, self.n_nodes:]) > 0.0)
+
+    def describe_bounds(self) -> Dict[str, Any]:
+        """JSON-serializable summary of effective bounds for Stage 3/4 logging."""
+        rl = self.resolved_library
+        return {
+            "bounds_source": self.bounds_source,
+            "bounds_log_margin": float(self.bounds_log_margin),
+            "bound_sensors": bool(self.bound_sensors),
+            "strict_library_features": bool(self.strict_library_features),
+            "available_families": list(self.available_families),
+            "allow_sequestration": bool(self.allow_sequestration),
+            "k_seq_max": float(self.k_seq_max),
+            "c_clip_max": float(self.c_clip_max),
+            "family_bounds": {k: dict(v) for k, v in rl.family_bounds.items()} if rl else {},
+            "family_host_load": dict(rl.family_host_load) if rl else {},
+            "interface_k_bounds": dict(rl.interface_k_bounds) if rl else {},
+            "interface_n_bounds": dict(rl.interface_n_bounds) if rl else {},
+            "sensor_k_bounds": rl.sensor_k_bounds if rl else None,
+            "sensor_n_bounds": rl.sensor_n_bounds if rl else None,
+            "protein_allowed_modes": (
+                [m for m, ok in (("activate", rl.allow_protein_activate), ("repress", rl.allow_protein_repress)) if ok]
+                if rl
+                else ["activate", "repress"]
+            ),
+            "has_soft_snap_tables": bool(
+                self.node_part_table_prot is not None
+                or self.node_part_table_srna is not None
+                or self.iface_table_prot is not None
+                or self.iface_table_srna is not None
+            ),
+            "warnings": list(rl.warnings) if rl else [],
+        }
 
 
 @jax.tree_util.register_pytree_node_class
@@ -325,7 +971,7 @@ class SupergraphConstraints:
       - lock_*: binary {0, 1} masks marking frozen physical kinetic values (lock='all')
         or mandatory topology elements (lock in {'topology', 'all'}).
       - val_*: exact physical values applied via jnp.where inside unpack_params,
-        preserving real part_id kinetics without clipping to FAMILY_BOUNDS.
+        preserving real part_id kinetics without clipping to library/family bounds.
     """
     lock_tau: jnp.ndarray            # (n_nodes,)
     val_tau: jnp.ndarray             # (n_nodes,)
@@ -380,56 +1026,186 @@ class SupergraphConstraints:
         return cls(*children)
 
 
-def build_supergraph_topology(
+def _assemble_topology_from_resolved(
     spec: ProblemSpec,
     plant: CompiledPlant,
     nodes: Sequence[SupergraphNodeConfig],
     sensor_scales: Dict[str, float],
+    resolved: ResolvedLibraryBounds,
     layout: Optional[str] = None,
     activate_gain: float = DEFAULT_ACTIVATE_GAIN,
     srna_deg_rate: float = DEFAULT_SRNA_DEG_RATE,
-    k_seq_max: float = DEFAULT_K_SEQ_MAX,
+    k_seq_max: Optional[float] = None,
+    bounds_log_margin: float = 0.05,
+    bound_sensors: bool = False,
+    strict_library: bool = False,
+    strict_library_features: bool = False,
 ) -> SupergraphTopology:
     sensors = tuple(spec.interface.sensors)
     act_dicts = tuple(_actuator_to_dict(a, plant) for a in spec.active_actuators())
     mode = layout or str(spec.interface.supergraph.layout)
     direct = bool(spec.interface.library.direct_sensor_actuation)
-    masks = build_adjacency_mask(nodes, sensors, act_dicts, mode=mode, direct_sensor_actuation=direct)
 
-    n_nodes = len(nodes)
-    tau_lo = np.array([FAMILY_BOUNDS[n.family]["tau_min"][0] for n in nodes], dtype=np.float64)
-    tau_hi = np.array([FAMILY_BOUNDS[n.family]["tau_min"][1] for n in nodes], dtype=np.float64)
-    a0_lo = np.array([FAMILY_BOUNDS[n.family]["alpha_0"][0] for n in nodes], dtype=np.float64)
-    a0_hi = np.array([FAMILY_BOUNDS[n.family]["alpha_0"][1] for n in nodes], dtype=np.float64)
-    am_lo = np.array([FAMILY_BOUNDS[n.family]["alpha_max"][0] for n in nodes], dtype=np.float64)
-    am_hi = np.array([FAMILY_BOUNDS[n.family]["alpha_max"][1] for n in nodes], dtype=np.float64)
-    w_tx_ctrl = np.array(
-        [n.w_tx if n.w_tx is not None else FAMILY_HOST_LOAD[n.family][0] for n in nodes],
-        dtype=np.float64,
+    using_library = resolved.source != "fallback_defaults"
+    eff_margin = float(bounds_log_margin) if using_library else 0.0
+    spec_n_lo, spec_n_hi = spec.interface.library.hill_n_bounds
+    spec_n_bounds = (float(spec_n_lo), float(spec_n_hi))
+
+    avail_set = set(resolved.available_families)
+    if strict_library and using_library:
+        for nd in nodes:
+            if nd.family not in avail_set:
+                raise ValueError(
+                    f"Node '{nd.id}' requests family '{nd.family}', which is absent from the "
+                    f"filtered user library (available={list(resolved.available_families)})."
+                )
+
+    masks = build_adjacency_mask(
+        nodes,
+        sensors,
+        act_dicts,
+        mode=mode,
+        direct_sensor_actuation=direct,
+        allow_protein_activate=resolved.allow_protein_activate,
+        allow_protein_repress=resolved.allow_protein_repress,
+        allow_srna_repress=True,
+        allow_sequestration=resolved.allow_sequestration,
+        allow_sensor_activate=resolved.allow_sensor_activate,
+        allow_sensor_repress=resolved.allow_sensor_repress,
+        has_protein_parts=("protein" in avail_set) if using_library else True,
+        has_srna_parts=("srna" in avail_set) if using_library else True,
+        has_tf_interfaces=resolved.has_tf_interfaces,
+        has_srna_interfaces=resolved.has_srna_interfaces,
     )
-    w_tl_ctrl = np.array(
-        [n.w_tl if n.w_tl is not None else FAMILY_HOST_LOAD[n.family][1] for n in nodes],
-        dtype=np.float64,
-    )
+
+    # Node bounds & host load (library first, FAMILY_BOUNDS / FAMILY_HOST_LOAD only as fallback)
+    tau_lo_list: List[float] = []
+    tau_hi_list: List[float] = []
+    a0_lo_list: List[float] = []
+    a0_hi_list: List[float] = []
+    am_lo_list: List[float] = []
+    am_hi_list: List[float] = []
+    w_tx_list: List[float] = []
+    w_tl_list: List[float] = []
+
+    for nd in nodes:
+        fam = nd.family
+        fb = resolved.family_bounds.get(fam, FAMILY_BOUNDS[fam])
+        m_here = eff_margin if fam in resolved.family_bounds else 0.0
+        t_lo, t_hi = _expand_log_bounds(fb["tau_min"][0], fb["tau_min"][1], m_here, allow_zero_lo=False)
+        z_lo, z_hi = _expand_log_bounds(fb["alpha_0"][0], fb["alpha_0"][1], m_here, allow_zero_lo=True)
+        a_lo, a_hi = _expand_log_bounds(fb["alpha_max"][0], fb["alpha_max"][1], m_here, allow_zero_lo=False)
+        tau_lo_list.append(t_lo)
+        tau_hi_list.append(t_hi)
+        a0_lo_list.append(z_lo)
+        a0_hi_list.append(z_hi)
+        am_lo_list.append(a_lo)
+        am_hi_list.append(a_hi)
+
+        hl_def = resolved.family_host_load.get(fam, FAMILY_HOST_LOAD[fam])
+        w_tx_list.append(float(nd.w_tx) if nd.w_tx is not None else float(hl_def[0]))
+        w_tl_list.append(float(nd.w_tl) if nd.w_tl is not None else float(hl_def[1]))
+
+    tau_lo = np.array(tau_lo_list, dtype=np.float64)
+    tau_hi = np.array(tau_hi_list, dtype=np.float64)
+    a0_lo = np.array(a0_lo_list, dtype=np.float64)
+    a0_hi = np.array(a0_hi_list, dtype=np.float64)
+    am_lo = np.array(am_lo_list, dtype=np.float64)
+    am_hi = np.array(am_hi_list, dtype=np.float64)
+    w_tx_ctrl = np.array(w_tx_list, dtype=np.float64)
+    w_tl_ctrl = np.array(w_tl_list, dtype=np.float64)
+
     is_srna = np.array([1.0 if n.family == "srna" else 0.0 for n in nodes], dtype=np.float64)
     srna_idx = tuple(i for i, n in enumerate(nodes) if n.family == "srna")
     prot_idx = tuple(i for i, n in enumerate(nodes) if n.family == "protein")
 
-    # Source-scaled K_1/2 upper bounds prevent thresholds escaping to 1e6.
+    # Safe dynamic steady-state ceiling for _warmstart_ctrl_x0 (replaces hardcoded 2000.0)
+    if len(nodes) > 0:
+        gamma_min_h = 60.0 * math.log(2.0) / np.maximum(tau_hi, 1e-3)
+        ss_max_est = float(np.max((a0_hi + am_hi) / np.maximum(gamma_min_h, 1e-3)))
+        c_clip_max = float(np.clip(max(2000.0, 3.0 * ss_max_est), 2000.0, 1e6))
+    else:
+        c_clip_max = 2000.0
+
+    # Per-source K_1/2 and Hill-n bounds (shape (n_src, 1))
+    min_k_rows: List[float] = []
     max_k_rows: List[float] = []
+    n_lo_rows: List[float] = []
+    n_hi_rows: List[float] = []
+
+    all_if_n = list(resolved.interface_n_bounds.values())
+    union_if_n: Optional[Tuple[float, float]] = (
+        (min(b[0] for b in all_if_n), max(b[1] for b in all_if_n)) if all_if_n else None
+    )
+
     for s in sensors:
-        max_k_rows.append(max(5.0 * float(sensor_scales.get(s, 100.0)), 50.0))
-    for n in nodes:
-        if n.family == "srna":
-            max_k_rows.append(1200.0)
+        if resolved.sensor_k_bounds is not None:
+            k_lo_s, k_hi_s = _expand_log_bounds(
+                resolved.sensor_k_bounds[0], resolved.sensor_k_bounds[1], eff_margin, allow_zero_lo=False
+            )
         else:
-            max_k_rows.append(600.0)
+            k_lo_s = 1.0
+            k_hi_s = max(5.0 * float(sensor_scales.get(s, 100.0)), 50.0)
+        min_k_rows.append(k_lo_s)
+        max_k_rows.append(k_hi_s)
 
-    log_k_lo = np.zeros((len(max_k_rows), 1), dtype=np.float64)  # log(1.0)
-    log_k_hi = np.log(np.array(max_k_rows, dtype=np.float64))[:, None]
+        if resolved.sensor_n_bounds is not None:
+            sn_lo, sn_hi = resolved.sensor_n_bounds
+        elif bound_sensors and union_if_n is not None:
+            sn_lo, sn_hi = union_if_n
+        else:
+            sn_lo, sn_hi = spec_n_bounds
+        n_lo_rows.append(sn_lo)
+        n_hi_rows.append(sn_hi)
 
-    n_lo, n_hi = spec.interface.library.hill_n_bounds
+    for nd in nodes:
+        fam = nd.family
+        if fam in resolved.interface_k_bounds:
+            k_lo_n, k_hi_n = _expand_log_bounds(
+                resolved.interface_k_bounds[fam][0],
+                resolved.interface_k_bounds[fam][1],
+                eff_margin,
+                allow_zero_lo=False,
+            )
+        else:
+            k_lo_n = 1.0
+            k_hi_n = 1200.0 if fam == "srna" else 600.0
+        min_k_rows.append(k_lo_n)
+        max_k_rows.append(k_hi_n)
+
+        if fam in resolved.interface_n_bounds:
+            fn_lo, fn_hi = resolved.interface_n_bounds[fam]
+        else:
+            fn_lo, fn_hi = spec_n_bounds
+        n_lo_rows.append(fn_lo)
+        n_hi_rows.append(fn_hi)
+
+    log_k_lo = np.log(np.maximum(np.array(min_k_rows, dtype=np.float64), 1e-9))[:, None]
+    log_k_hi = np.log(np.maximum(np.array(max_k_rows, dtype=np.float64), 1e-9))[:, None]
+    hill_n_lo = np.array(n_lo_rows, dtype=np.float64)[:, None]
+    hill_n_hi = np.array(n_hi_rows, dtype=np.float64)[:, None]
+
+    # Effective k_seq_max
+    if k_seq_max is not None:
+        eff_k_seq_max = float(k_seq_max)
+    elif resolved.sequestration_k_bounds is not None:
+        eff_k_seq_max = float(resolved.sequestration_k_bounds[1]) * math.exp(eff_margin)
+    else:
+        eff_k_seq_max = DEFAULT_K_SEQ_MAX
+
     m_seq_upper = np.triu(masks.M_seq, k=1)
+
+    def _to_jnp_pair(pair: Optional[Tuple[np.ndarray, np.ndarray]]) -> Tuple[Optional[jnp.ndarray], Optional[jnp.ndarray]]:
+        if pair is None:
+            return None, None
+        return jnp.asarray(pair[0], dtype=jnp.float64), jnp.asarray(pair[1], dtype=jnp.float64)
+
+    nt_p, ns_p = _to_jnp_pair(resolved.node_part_tables.get("protein"))
+    nt_s, ns_s = _to_jnp_pair(resolved.node_part_tables.get("srna"))
+    it_p, is_p = _to_jnp_pair(resolved.iface_tables.get("protein"))
+    it_s, is_s = _to_jnp_pair(resolved.iface_tables.get("srna"))
+    sit, sis = _to_jnp_pair(resolved.sensor_iface_table)
+    sqt, sqs = _to_jnp_pair(resolved.seq_k_table)
 
     return SupergraphTopology(
         sensors=sensors,
@@ -453,11 +1229,79 @@ def build_supergraph_topology(
         protein_indices=prot_idx,
         log_k_lo=jnp.asarray(log_k_lo, dtype=jnp.float64),
         log_k_hi=jnp.asarray(log_k_hi, dtype=jnp.float64),
-        hill_n_lo=float(n_lo),
-        hill_n_hi=float(n_hi),
+        hill_n_lo=jnp.asarray(hill_n_lo, dtype=jnp.float64),
+        hill_n_hi=jnp.asarray(hill_n_hi, dtype=jnp.float64),
         activate_gain=float(activate_gain),
         srna_deg_rate=float(srna_deg_rate),
-        k_seq_max=float(k_seq_max),
+        k_seq_max=eff_k_seq_max,
+        c_clip_max=c_clip_max,
+        bounds_source=resolved.source,
+        bounds_log_margin=eff_margin,
+        bound_sensors=bool(bound_sensors),
+        strict_library=bool(strict_library),
+        strict_library_features=bool(strict_library_features),
+        available_families=resolved.available_families,
+        allow_sequestration=resolved.allow_sequestration,
+        resolved_library=resolved,
+        node_part_table_prot=nt_p,
+        node_part_scales_prot=ns_p,
+        node_part_table_srna=nt_s,
+        node_part_scales_srna=ns_s,
+        iface_table_prot=it_p,
+        iface_scales_prot=is_p,
+        iface_table_srna=it_s,
+        iface_scales_srna=is_s,
+        sensor_iface_table=sit,
+        sensor_iface_scales=sis,
+        seq_k_table=sqt,
+        seq_k_scale=sqs,
+    )
+
+
+def build_supergraph_topology(
+    spec: ProblemSpec,
+    plant: CompiledPlant,
+    nodes: Sequence[SupergraphNodeConfig],
+    sensor_scales: Dict[str, float],
+    layout: Optional[str] = None,
+    activate_gain: float = DEFAULT_ACTIVATE_GAIN,
+    srna_deg_rate: float = DEFAULT_SRNA_DEG_RATE,
+    k_seq_max: Optional[float] = None,
+    *,
+    library_bounds: Optional[Any] = None,
+    parts_catalog: Optional[Any] = None,
+    parts_lib: Optional[Mapping[str, Any]] = None,
+    exclude_parts: Optional[Iterable[str]] = None,
+    pin_parts: Optional[Any] = None,
+    bounds_log_margin: float = 0.05,
+    bound_sensors: bool = False,
+    strict_library: bool = False,
+    strict_library_features: bool = False,
+) -> SupergraphTopology:
+    spec_n_lo, spec_n_hi = spec.interface.library.hill_n_bounds
+    resolved = resolve_library_bounds(
+        spec_hill_n_bounds=(float(spec_n_lo), float(spec_n_hi)),
+        library_bounds=library_bounds,
+        parts_catalog=parts_catalog,
+        parts_lib=parts_lib,
+        exclude_parts=exclude_parts,
+        pin_parts=pin_parts,
+        strict_library_features=strict_library_features,
+    )
+    return _assemble_topology_from_resolved(
+        spec=spec,
+        plant=plant,
+        nodes=nodes,
+        sensor_scales=sensor_scales,
+        resolved=resolved,
+        layout=layout,
+        activate_gain=activate_gain,
+        srna_deg_rate=srna_deg_rate,
+        k_seq_max=k_seq_max,
+        bounds_log_margin=bounds_log_margin,
+        bound_sensors=bound_sensors,
+        strict_library=strict_library,
+        strict_library_features=strict_library_features,
     )
 
 
@@ -473,9 +1317,10 @@ def init_supergraph_params(
     rng_key: jax.Array,
 ) -> RawSupergraphParams:
     """
-    Asymmetric initialization breaking symmetry across nodes of the same family
-    (distinct tau_min, alpha_max, and K_1/2 fractions) so Relax discovers motifs
-    like I1-FFL instead of splitting effort equally across duplicate nodes.
+    Scale-free asymmetric initialization inside the active [lo, hi] bounds of each node
+    and source. Breaks symmetry across nodes of the same family (distinct tau_min,
+    alpha_0, alpha_max, and K_1/2 fractions) without saturating sigmoid logits on custom
+    user libraries of arbitrary kinetic scale.
     """
     n_n = topo.n_nodes
     n_src = topo.n_src
@@ -490,27 +1335,25 @@ def init_supergraph_params(
     am_hi_np = np.asarray(topo.am_hi)
 
     tau_frac = np.zeros(n_n, dtype=np.float64)
-    a0_init = np.zeros(n_n, dtype=np.float64)
-    am_init = np.zeros(n_n, dtype=np.float64)
+    a0_frac = np.zeros(n_n, dtype=np.float64)
+    am_frac = np.zeros(n_n, dtype=np.float64)
     ss_est = np.zeros(n_n, dtype=np.float64)
 
-    for fam_name, indices in (("protein", topo.protein_indices), ("srna", topo.srna_indices)):
+    for _fam_name, indices in (("protein", topo.protein_indices), ("srna", topo.srna_indices)):
         m = len(indices)
         for rank, idx in enumerate(indices):
-            frac = 0.25 if m == 1 else (0.15 + 0.70 * rank / (m - 1))
-            tau_frac[idx] = frac
-            tau_val = tau_lo_np[idx] + frac * (tau_hi_np[idx] - tau_lo_np[idx])
-            if fam_name == "protein":
-                a0_init[idx] = 0.6 + 0.4 * rank
-                am_init[idx] = 60.0 + 45.0 * rank
-            else:
-                a0_init[idx] = 1.0 + 0.8 * rank
-                am_init[idx] = 150.0 + 110.0 * rank
-            deg_h = 60.0 * np.log(2.0) / max(tau_val, 0.5) + mu_max
-            ss_est[idx] = max(am_init[idx] / max(deg_h, 0.5), 10.0)
+            t_f = 0.25 if m == 1 else (0.15 + 0.70 * rank / (m - 1))
+            z_f = 0.20 if m == 1 else (0.10 + 0.50 * rank / (m - 1))
+            a_f = 0.35 if m == 1 else (0.20 + 0.60 * rank / (m - 1))
+            tau_frac[idx] = t_f
+            a0_frac[idx] = z_f
+            am_frac[idx] = a_f
 
-    a0_frac = (a0_init - a0_lo_np) / np.maximum(a0_hi_np - a0_lo_np, 1e-6)
-    am_frac = (am_init - am_lo_np) / np.maximum(am_hi_np - am_lo_np, 1e-6)
+            tau_val = tau_lo_np[idx] + t_f * (tau_hi_np[idx] - tau_lo_np[idx])
+            a0_val = a0_lo_np[idx] + z_f * (a0_hi_np[idx] - a0_lo_np[idx])
+            am_val = am_lo_np[idx] + a_f * (am_hi_np[idx] - am_lo_np[idx])
+            deg_h = 60.0 * np.log(2.0) / max(tau_val, 0.5) + mu_max
+            ss_est[idx] = max((a0_val + 0.5 * am_val) / max(deg_h, 0.5), 1e-3)
 
     raw_tau = jnp.asarray(_inv_sigmoid(tau_frac)) + 0.25 * jax.random.normal(keys[0], (n_n,))
     raw_alpha_0 = jnp.asarray(_inv_sigmoid(a0_frac)) + 0.20 * jax.random.normal(keys[1], (n_n,))
@@ -521,29 +1364,30 @@ def init_supergraph_params(
     logit_w_minus = -0.2 + 0.7 * jax.random.normal(keys[4], (n_src, n_dst))
     srna_null_logit = jnp.zeros((n_n,), dtype=jnp.float64)
 
-    # Target initial K_1/2 across 0.15..0.85 of each source's realistic scale
+    # Target initial K_1/2 across realistic source operating range, clamped safely inside [0.10, 0.85]
+    # of each source's library log-span so wide libraries (e.g., 14..3200) don't saturate logits.
     log_k_lo_np = np.asarray(topo.log_k_lo)[:, 0]
     log_k_hi_np = np.asarray(topo.log_k_hi)[:, 0]
-    src_scales = [max(float(sensor_scales.get(s, 100.0)), 10.0) for s in topo.sensors] + list(ss_est)
+    src_scales = [max(float(sensor_scales.get(s, 100.0)), 1e-3) for s in topo.sensors] + list(ss_est)
     k_frac_p = np.zeros((n_src, n_dst), dtype=np.float64)
     k_frac_m = np.zeros((n_src, n_dst), dtype=np.float64)
     for si, sc in enumerate(src_scales):
+        span = max(log_k_hi_np[si] - log_k_lo_np[si], 1e-6)
         for dj in range(n_dst):
             mult_p = 0.20 + 0.55 * ((si + dj) % 3) / 2.0
             mult_m = 0.30 + 0.55 * ((si + 2 * dj + 1) % 3) / 2.0
-            kp = np.log(max(sc * mult_p, 1.5))
-            km = np.log(max(sc * mult_m, 1.5))
-            span = max(log_k_hi_np[si] - log_k_lo_np[si], 1e-6)
-            k_frac_p[si, dj] = (kp - log_k_lo_np[si]) / span
-            k_frac_m[si, dj] = (km - log_k_lo_np[si]) / span
+            kp = math.log(max(sc * mult_p, 1e-6))
+            km = math.log(max(sc * mult_m, 1e-6))
+            k_frac_p[si, dj] = float(np.clip((kp - log_k_lo_np[si]) / span, 0.10, 0.85))
+            k_frac_m[si, dj] = float(np.clip((km - log_k_lo_np[si]) / span, 0.10, 0.85))
 
-    raw_log_k_plus = jnp.asarray(_inv_sigmoid(k_frac_p)) + 0.45 * jax.random.normal(keys[5], (n_src, n_dst))
-    raw_log_k_minus = jnp.asarray(_inv_sigmoid(k_frac_m)) + 0.45 * jax.random.normal(keys[6], (n_src, n_dst))
+    raw_log_k_plus = jnp.asarray(_inv_sigmoid(k_frac_p)) + 0.40 * jax.random.normal(keys[5], (n_src, n_dst))
+    raw_log_k_minus = jnp.asarray(_inv_sigmoid(k_frac_m)) + 0.40 * jax.random.normal(keys[6], (n_src, n_dst))
 
     raw_n_plus = 0.5 * jax.random.normal(keys[7], (n_src, n_dst))
     raw_n_minus = -0.5 * jax.random.normal(keys[7], (n_src, n_dst))
 
-    # Sequestration starts effectively off (~1e-4); gradients lift it only if needed
+    # Sequestration starts effectively off (~1.2e-4 * k_seq_max); gradients lift it only if needed
     raw_k_seq = jnp.full((n_n, n_n), -9.0, dtype=jnp.float64)
 
     return RawSupergraphParams(
@@ -572,24 +1416,73 @@ def from_state(
     eps_weight: float = 1e-3,
     activate_gain: Optional[float] = None,
     srna_deg_rate: Optional[float] = None,
+    *,
+    library_bounds: Optional[Any] = None,
+    parts_catalog: Optional[Any] = None,
+    parts_lib: Optional[Mapping[str, Any]] = None,
+    exclude_parts: Optional[Iterable[str]] = None,
+    pin_parts: Optional[Any] = None,
+    bounds_log_margin: Optional[float] = None,
+    bound_sensors: Optional[bool] = None,
+    strict_library: Optional[bool] = None,
+    strict_library_features: Optional[bool] = None,
 ) -> Tuple[SupergraphTopology, RawSupergraphParams]:
     """
     Expansion hook for scaffold & future N -> N+1 / layered growth.
-    Copies all learned parameters onto old indices and gives newly added nodes
-    tiny asymmetric outgoing weights (~eps_weight) so dynamics at step 0 is preserved.
+    Copies all learned parameters onto old indices, preserves library constraints,
+    and gives newly added nodes tiny asymmetric outgoing weights (~eps_weight)
+    so dynamics at step 0 is preserved.
     """
     all_nodes = list(prev_topo.nodes) + list(add_nodes)
-    new_topo = build_supergraph_topology(
-        spec=spec,
-        plant=plant,
-        nodes=all_nodes,
-        sensor_scales=sensor_scales,
-        layout=prev_topo.masks.mode,
-        activate_gain=prev_topo.activate_gain if activate_gain is None else activate_gain,
-        srna_deg_rate=prev_topo.srna_deg_rate if srna_deg_rate is None else srna_deg_rate,
-        k_seq_max=prev_topo.k_seq_max,
-    )
-    new_raw = init_supergraph_params(new_topo, sensor_scales, float(plant.mu_max), rng_key)
+    eff_margin = prev_topo.bounds_log_margin if bounds_log_margin is None else bounds_log_margin
+    eff_bound_sensors = prev_topo.bound_sensors if bound_sensors is None else bound_sensors
+    eff_strict = prev_topo.strict_library if strict_library is None else strict_library
+    eff_strict_feat = prev_topo.strict_library_features if strict_library_features is None else strict_library_features
+
+    if (
+        library_bounds is None
+        and parts_catalog is None
+        and parts_lib is None
+        and prev_topo.resolved_library is not None
+    ):
+        new_topo = _assemble_topology_from_resolved(
+            spec=spec,
+            plant=plant,
+            nodes=all_nodes,
+            sensor_scales=sensor_scales,
+            resolved=prev_topo.resolved_library,
+            layout=prev_topo.masks.mode,
+            activate_gain=prev_topo.activate_gain if activate_gain is None else activate_gain,
+            srna_deg_rate=prev_topo.srna_deg_rate if srna_deg_rate is None else srna_deg_rate,
+            k_seq_max=prev_topo.k_seq_max,
+            bounds_log_margin=eff_margin,
+            bound_sensors=eff_bound_sensors,
+            strict_library=eff_strict,
+            strict_library_features=eff_strict_feat,
+        )
+    else:
+        new_topo = build_supergraph_topology(
+            spec=spec,
+            plant=plant,
+            nodes=all_nodes,
+            sensor_scales=sensor_scales,
+            layout=prev_topo.masks.mode,
+            activate_gain=prev_topo.activate_gain if activate_gain is None else activate_gain,
+            srna_deg_rate=prev_topo.srna_deg_rate if srna_deg_rate is None else srna_deg_rate,
+            k_seq_max=prev_topo.k_seq_max,
+            library_bounds=library_bounds,
+            parts_catalog=parts_catalog,
+            parts_lib=parts_lib,
+            exclude_parts=exclude_parts,
+            pin_parts=pin_parts,
+            bounds_log_margin=eff_margin,
+            bound_sensors=eff_bound_sensors,
+            strict_library=eff_strict,
+            strict_library_features=eff_strict_feat,
+        )
+
+    k_init, k1, k2 = jax.random.split(rng_key, 3)
+    new_raw = init_supergraph_params(new_topo, sensor_scales, float(plant.mu_max), k_init)
 
     n_s = prev_topo.n_sensors
     n_old = prev_topo.n_nodes
@@ -617,18 +1510,15 @@ def from_state(
         return dst
 
     eps_logit = float(_inv_sigmoid(np.array(eps_weight, dtype=np.float64)))
-    k1, k2 = jax.random.split(rng_key)
 
     logit_wp = _copy_edge_mat(new_raw.logit_w_plus, prev_raw.logit_w_plus)
     logit_wm = _copy_edge_mat(new_raw.logit_w_minus, prev_raw.logit_w_minus)
-    # New nodes start with tiny asymmetric outgoing weights so prior dynamics is preserved
     logit_wp = logit_wp.at[n_s + n_old:, :].set(
         eps_logit + 0.25 * jax.random.normal(k1, (n_new - n_old, new_topo.n_dst))
     )
     logit_wm = logit_wm.at[n_s + n_old:, :].set(
         eps_logit + 0.25 * jax.random.normal(k2, (n_new - n_old, new_topo.n_dst))
     )
-    # Also suppress new sRNAs via high null logit so softmax outgoing sum stays ~eps_weight
     srna_null = new_raw.srna_null_logit
     for idx in range(n_old, n_new):
         if new_topo.nodes[idx].family == "srna":
@@ -713,9 +1603,19 @@ def build_seed_supergraph(
     layout: Optional[str] = None,
     activate_gain: float = DEFAULT_ACTIVATE_GAIN,
     srna_deg_rate: float = DEFAULT_SRNA_DEG_RATE,
-    k_seq_max: float = DEFAULT_K_SEQ_MAX,
+    k_seq_max: Optional[float] = None,
     force_lock_all: bool = False,
     controller_seed: Optional[Any] = None,
+    *,
+    library_bounds: Optional[Any] = None,
+    parts_catalog: Optional[Any] = None,
+    parts_lib: Optional[Mapping[str, Any]] = None,
+    exclude_parts: Optional[Iterable[str]] = None,
+    pin_parts: Optional[Any] = None,
+    bounds_log_margin: float = 0.05,
+    bound_sensors: bool = False,
+    strict_library: bool = False,
+    strict_library_features: bool = False,
 ) -> Tuple[SupergraphTopology, SupergraphConstraints, FixedTopologyMasks, Dict[str, Any]]:
     """
     Builds SupergraphTopology + SupergraphConstraints + exact seed FixedTopologyMasks + metadata
@@ -726,7 +1626,7 @@ def build_seed_supergraph(
         raise ValueError("build_seed_supergraph requires spec.interface.controller (or controller_seed).")
 
     seed_nodes_cfg: List[SupergraphNodeConfig] = []
-    used_ids: set = set()
+    used_ids: Set[str] = set()
     for nd in seed.nodes:
         fam = str(nd.family or "protein").strip()
         if fam not in ("protein", "srna"):
@@ -767,6 +1667,15 @@ def build_seed_supergraph(
         activate_gain=activate_gain,
         srna_deg_rate=srna_deg_rate,
         k_seq_max=k_seq_max,
+        library_bounds=library_bounds,
+        parts_catalog=parts_catalog,
+        parts_lib=parts_lib,
+        exclude_parts=exclude_parts,
+        pin_parts=pin_parts,
+        bounds_log_margin=bounds_log_margin,
+        bound_sensors=bound_sensors,
+        strict_library=strict_library,
+        strict_library_features=strict_library_features,
     )
 
     n_n = topo.n_nodes
@@ -850,7 +1759,7 @@ def build_seed_supergraph(
         if mode == "activate":
             if topo.masks.M_plus[si, di] < 0.5:
                 raise ValueError(
-                    f"Seed edge '{src} --(activate)--> {dst}' is disallowed by biophysical adjacency mask."
+                    f"Seed edge '{src} --(activate)--> {dst}' is disallowed by biophysical/library adjacency mask."
                 )
             seed_wp[si, di] = 1.0
             if eff_lock in ("topology", "all"):
@@ -866,7 +1775,7 @@ def build_seed_supergraph(
             if topo.masks.M_minus[si, di] < 0.5:
                 hint = " (actuator targets always use mode='activate')" if dst.startswith("act:") else ""
                 raise ValueError(
-                    f"Seed edge '{src} --(repress)--> {dst}' is disallowed by biophysical adjacency mask{hint}."
+                    f"Seed edge '{src} --(repress)--> {dst}' is disallowed by biophysical/library adjacency mask{hint}."
                 )
             seed_wm[si, di] = 1.0
             if eff_lock in ("topology", "all"):
@@ -894,7 +1803,7 @@ def build_seed_supergraph(
         ia, ib = node_idx[sa], node_idx[sb]
         lo, hi = (ia, ib) if ia < ib else (ib, ia)
         if topo.masks.M_seq[lo, hi] < 0.5:
-            raise ValueError(f"Seed sequestration ({sa}, {sb}) is disallowed by biophysical mask.")
+            raise ValueError(f"Seed sequestration ({sa}, {sb}) is disallowed by biophysical/library mask.")
         eff_lock = "all" if force_lock_all else str(getattr(sq, "lock", "topology"))
         seed_ks_mask[lo, hi] = 1.0
         if eff_lock in ("topology", "all"):
@@ -948,6 +1857,7 @@ def init_params_from_seed(
 ) -> RawSupergraphParams:
     """
     Initializes RawSupergraphParams around a ControllerSeedSpec.
+    Handles per-source (n_src, 1) `log_k_lo/hi` and `hill_n_lo/hi` arrays.
     When auto_rescale_k_half=True (retune mode), unlocked K_1/2 values are rescaled to
     [0.2, 0.8] * sensor_scale for sensors and [0.15, 0.70] * C_i^ss for internal nodes.
     """
@@ -972,8 +1882,10 @@ def init_params_from_seed(
     a0_hi = np.asarray(topo.a0_hi)
     am_lo = np.asarray(topo.am_lo)
     am_hi = np.asarray(topo.am_hi)
-    lk_lo = np.asarray(topo.log_k_lo)[:, 0]
-    lk_hi = np.asarray(topo.log_k_hi)[:, 0]
+    lk_lo = np.broadcast_to(np.asarray(topo.log_k_lo, dtype=np.float64), (topo.n_src, 1))[:, 0]
+    lk_hi = np.broadcast_to(np.asarray(topo.log_k_hi, dtype=np.float64), (topo.n_src, 1))[:, 0]
+    hn_lo = np.broadcast_to(np.asarray(topo.hill_n_lo, dtype=np.float64), (topo.n_src, 1))[:, 0]
+    hn_hi = np.broadcast_to(np.asarray(topo.hill_n_hi, dtype=np.float64), (topo.n_src, 1))[:, 0]
 
     node_idx = {nd.id: i for i, nd in enumerate(topo.nodes)}
     src_idx = {s: i for i, s in enumerate(topo.masks.sources)}
@@ -987,7 +1899,7 @@ def init_params_from_seed(
 
     tau_est = np.zeros((topo.n_nodes,), dtype=np.float64)
     am_est = np.zeros((topo.n_nodes,), dtype=np.float64)
-    for i, nd_cfg in enumerate(topo.nodes):
+    for i in range(topo.n_nodes):
         tau_est[i] = 0.5 * (tau_lo[i] + tau_hi[i])
         am_est[i] = 0.5 * (am_lo[i] + am_hi[i])
 
@@ -1019,7 +1931,6 @@ def init_params_from_seed(
             logit_wm[si, di] = 4.0
             logit_wp[si, di] = -4.0
 
-        # Warm-start sRNA null logit negatively when a seed edge exists from that sRNA
         if src in node_idx and topo.nodes[node_idx[src]].family == "srna":
             srna_null[node_idx[src]] = -4.0
 
@@ -1034,7 +1945,7 @@ def init_params_from_seed(
                 gamma_h = 60.0 * np.log(2.0) / max(tau_est[ni_src], 1e-3)
                 c_ss = am_est[ni_src] / max(gamma_h + float(mu_max), 1e-3)
                 frac_c = 0.35 if jitter_scale == 0.0 else float(rng.uniform(0.15, 0.70))
-                k_val = max(1.0, frac_c * c_ss)
+                k_val = max(1e-3, frac_c * c_ss)
             k_jit = 0.0
         else:
             k_jit = jit
@@ -1048,9 +1959,9 @@ def init_params_from_seed(
 
         if ed.hill_n is not None:
             if mode == "activate":
-                raw_np[si, di] = _to_logit(float(ed.hill_n), topo.hill_n_lo, topo.hill_n_hi, jit)
+                raw_np[si, di] = _to_logit(float(ed.hill_n), hn_lo[si], hn_hi[si], jit)
             else:
-                raw_nm[si, di] = _to_logit(float(ed.hill_n), topo.hill_n_lo, topo.hill_n_hi, jit)
+                raw_nm[si, di] = _to_logit(float(ed.hill_n), hn_lo[si], hn_hi[si], jit)
 
     for sq in getattr(seed, "sequestration", []) or []:
         sa = str(getattr(sq, "species_a", None) or getattr(sq, "node_a", ""))
@@ -1078,7 +1989,7 @@ def init_params_from_seed(
 
 
 # =============================================================================
-# 3. UNPACKING, NEUTRAL GATES & DIFFERENTIABLE CLOSED-LOOP SOLVER
+# 4. UNPACKING, NEUTRAL GATES, SOFT SNAP & DIFFERENTIABLE CLOSED-LOOP SOLVER
 # =============================================================================
 
 def unpack_params(
@@ -1197,6 +2108,110 @@ def unpack_params(
     }
 
 
+def _softmin_sq_dist(
+    vals: jnp.ndarray,
+    table: jnp.ndarray,
+    scales: jnp.ndarray,
+    temp: jnp.ndarray,
+) -> jnp.ndarray:
+    """Smooth, strictly non-negative soft-minimum squared distance to discrete library parts."""
+    diff = (vals[..., None, :] - table) / scales
+    d2 = jnp.sum(diff ** 2, axis=-1)
+    t_safe = jnp.maximum(temp, 1e-3)
+    w = jax.nn.softmax(-d2 / t_safe, axis=-1)
+    return jnp.sum(w * d2, axis=-1)
+
+
+def _compute_part_snap_loss(
+    topo: SupergraphTopology,
+    p: Dict[str, jnp.ndarray],
+    constraints: Optional[SupergraphConstraints],
+    snap_temp: jnp.ndarray | float = 0.25,
+) -> jnp.ndarray:
+    """
+    Pulls active controller nodes and edges toward real discrete rows of the user's
+    library table (avoiding unreachable 'empty corners' of the min/max bounding box).
+    """
+    temp = jnp.asarray(snap_temp, dtype=jnp.float64)
+    loss = jnp.asarray(0.0, dtype=jnp.float64)
+    n_s = topo.n_sensors
+
+    w_plus = p["w_plus"]
+    w_minus = p["w_minus"]
+    alive = p["node_alive"]
+
+    # Soft node activity so idle nodes pruned away by GroupLasso aren't needlessly dragged
+    if topo.n_nodes > 0:
+        out_w_sq = (
+            jnp.sum(w_plus[n_s:, :] ** 2, axis=1)
+            + jnp.sum(w_minus[n_s:, :] ** 2, axis=1)
+            + jnp.sum(p["k_seq_sym_tilde"] ** 2, axis=1)
+        )
+        node_act = alive * jnp.clip(jnp.sqrt(out_w_sq + 1e-8), 0.0, 1.0)
+        if constraints is not None:
+            node_all_locked = constraints.lock_tau * constraints.lock_alpha_0 * constraints.lock_alpha_max
+        else:
+            node_all_locked = jnp.zeros((topo.n_nodes,), dtype=jnp.float64)
+        node_feats = jnp.stack(
+            [
+                jnp.log(jnp.maximum(p["tau_min"], 1e-8)),
+                jnp.log(jnp.maximum(p["alpha_0"], 0.0) + 1e-3),
+                jnp.log(jnp.maximum(p["alpha_max"], 1e-8)),
+            ],
+            axis=-1,
+        )
+
+        if topo.protein_indices and topo.node_part_table_prot is not None and topo.node_part_scales_prot is not None:
+            idx_p = jnp.asarray(topo.protein_indices, dtype=jnp.int32)
+            d_p = _softmin_sq_dist(node_feats[idx_p], topo.node_part_table_prot, topo.node_part_scales_prot, temp)
+            loss = loss + jnp.sum(node_act[idx_p] * (1.0 - node_all_locked[idx_p]) * d_p)
+
+        if topo.srna_indices and topo.node_part_table_srna is not None and topo.node_part_scales_srna is not None:
+            idx_s = jnp.asarray(topo.srna_indices, dtype=jnp.int32)
+            d_s = _softmin_sq_dist(node_feats[idx_s], topo.node_part_table_srna, topo.node_part_scales_srna, temp)
+            loss = loss + jnp.sum(node_act[idx_s] * (1.0 - node_all_locked[idx_s]) * d_s)
+
+    ep_locked = (
+        (constraints.lock_log_k_plus * constraints.lock_n_plus)
+        if constraints is not None
+        else jnp.zeros_like(w_plus)
+    )
+    em_locked = (
+        (constraints.lock_log_k_minus * constraints.lock_n_minus)
+        if constraints is not None
+        else jnp.zeros_like(w_minus)
+    )
+
+    def _edge_group_snap(rows: jnp.ndarray, table: jnp.ndarray, scales: jnp.ndarray) -> jnp.ndarray:
+        vp = jnp.stack([p["log_k_plus"][rows, :], p["n_plus"][rows, :]], axis=-1)
+        vm = jnp.stack([p["log_k_minus"][rows, :], p["n_minus"][rows, :]], axis=-1)
+        dp = _softmin_sq_dist(vp, table, scales, temp)
+        dm = _softmin_sq_dist(vm, table, scales, temp)
+        return jnp.sum(w_plus[rows, :] * (1.0 - ep_locked[rows, :]) * dp) + jnp.sum(
+            w_minus[rows, :] * (1.0 - em_locked[rows, :]) * dm
+        )
+
+    if topo.protein_indices and topo.iface_table_prot is not None and topo.iface_scales_prot is not None:
+        prot_rows = jnp.asarray([n_s + i for i in topo.protein_indices], dtype=jnp.int32)
+        loss = loss + _edge_group_snap(prot_rows, topo.iface_table_prot, topo.iface_scales_prot)
+
+    if topo.srna_indices and topo.iface_table_srna is not None and topo.iface_scales_srna is not None:
+        srna_rows = jnp.asarray([n_s + i for i in topo.srna_indices], dtype=jnp.int32)
+        loss = loss + _edge_group_snap(srna_rows, topo.iface_table_srna, topo.iface_scales_srna)
+
+    if n_s > 0 and topo.sensor_iface_table is not None and topo.sensor_iface_scales is not None:
+        s_rows = jnp.arange(n_s, dtype=jnp.int32)
+        loss = loss + _edge_group_snap(s_rows, topo.sensor_iface_table, topo.sensor_iface_scales)
+
+    if topo.n_nodes > 0 and topo.seq_k_table is not None and topo.seq_k_scale is not None:
+        ks_locked = constraints.lock_k_seq if constraints is not None else jnp.zeros_like(p["k_seq_tilde"])
+        log_ks = jnp.log(jnp.maximum(p["k_seq_tilde"] * topo.k_seq_max, 1e-12))[..., None]
+        d_ks = _softmin_sq_dist(log_ks, topo.seq_k_table[:, None], topo.seq_k_scale, temp)
+        loss = loss + jnp.sum(p["k_seq_tilde"] * (1.0 - ks_locked) * d_ks)
+
+    return loss
+
+
 def _compute_ctrl_rhs_and_actuators(
     plant: CompiledPlant,
     topo: SupergraphTopology,
@@ -1227,7 +2242,6 @@ def _compute_ctrl_rhs_and_actuators(
     if n_n > 0:
         f_plus = 1.0 - p["w_plus"][:, :n_n] + p["w_plus"][:, :n_n] * h_plus[:, :n_n]
         f_minus = 1.0 - p["w_minus"][:, :n_n] + p["w_minus"][:, :n_n] * h_minus[:, :n_n]
-        # Neutral element 1.0 means zero incoming edges => constitutive drive = 1.0
         drives = jnp.prod(f_plus, axis=0) * jnp.prod(f_minus, axis=0)
 
         is_srna = topo.is_srna_mask
@@ -1262,6 +2276,7 @@ def _warmstart_ctrl_x0(
     w_tx_eff = topo.w_tx_ctrl * alive
     w_tl_eff = topo.w_tl_ctrl * alive
     gamma_h = 60.0 * jnp.log(2.0) / p["tau_min"]
+    c_cap = float(topo.c_clip_max)
 
     def body(_k: int, c_cur: jnp.ndarray) -> jnp.ndarray:
         c_pos = jnp.maximum(c_cur, 0.0)
@@ -1281,7 +2296,7 @@ def _warmstart_ctrl_x0(
             + (1.0 - is_srna) * (gamma_h + mu_h)
             + (p["k_seq_mat"] @ c_pos)
         )
-        c_next = jnp.clip(syn_h / jnp.maximum(deg_eff, 1e-6), 0.0, 2000.0)
+        c_next = jnp.clip(syn_h / jnp.maximum(deg_eff, 1e-6), 0.0, c_cap)
         return 0.5 * c_pos + 0.5 * c_next
 
     return jax.lax.fori_loop(0, n_iter, body, jnp.zeros((n_n,), dtype=jnp.float64))
@@ -1386,11 +2401,14 @@ def compute_supergraph_loss(
     rtol: float = 1e-4,
     atol: float = 1e-6,
     max_steps: int = 4096,
+    lambda_part_snap: jnp.ndarray | float = 0.0,
+    part_snap_temp: jnp.ndarray | float = 0.25,
 ) -> Tuple[jnp.ndarray, Dict[str, jnp.ndarray]]:
     """
     Smooth ODE loss aligned with lib/metrics.py (NO corridor deadzone):
       L = tracking_mse_norm + lambda_burden * mean(1 - Phi_TL) + lambda_safety * safety_loss
-          + reg_ramp * (lambda_sparse * L1_edges + lambda_node * GroupLasso_nodes + lambda_mutex * mutex)
+          + reg_ramp * (lambda_sparse * L1_edges + lambda_node * GroupLasso_nodes
+                        + lambda_mutex * mutex + lambda_part_snap * softmin_library_dist)
     """
     sim = simulate_supergraph_ode(
         plant=plant,
@@ -1464,6 +2482,12 @@ def compute_supergraph_loss(
         loss_mutex = jnp.asarray(0.0, dtype=jnp.float64)
         reg = jnp.asarray(0.0, dtype=jnp.float64)
 
+    if isinstance(lambda_part_snap, (int, float)) and float(lambda_part_snap) == 0.0:
+        loss_part_snap = jnp.asarray(0.0, dtype=jnp.float64)
+    else:
+        loss_part_snap = _compute_part_snap_loss(topo, p, constraints=constraints, snap_temp=part_snap_temp)
+        reg = reg + reg_ramp * lambda_part_snap * loss_part_snap
+
     raw_total = loss_track + lambda_burden * loss_burden + lambda_safety * loss_safety + reg
     total = jnp.where(sim["ok"], raw_total, 1e3)
     aux = {
@@ -1474,13 +2498,14 @@ def compute_supergraph_loss(
         "loss_l1": loss_l1,
         "loss_node": loss_node,
         "loss_mutex": loss_mutex,
+        "loss_part_snap": loss_part_snap,
         "ok": sim["ok"],
     }
     return total, aux
 
 
 # =============================================================================
-# 4. PRUNE, REACHABILITY (WITH SEQUESTRATION BRIDGES) & ISOMORPHISM HASH
+# 5. PRUNE, REACHABILITY (WITH SEQUESTRATION BRIDGES) & ISOMORPHISM HASH
 # =============================================================================
 
 def _filter_reachable_circuit(

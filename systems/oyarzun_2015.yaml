@@ -1,0 +1,86 @@
+name: "Oyarzun2015_Metabolic_Noise_Control"
+
+# 1. Host Physiology (условно безлимитный режим, совместимый с базовым валидатором)
+host:
+  mu_max: 1.0e-6               # Деление/разбавление уже учтено в k_deg_E; > 0 для совместимости с валидатором
+  v_cell_fL: 1.0               # Объём клетки E. coli (V = 10^-15 L, как в статье)
+  k_rnase_saturation: 1.0e9    # Отключает насыщение РНКазы и исключает ZeroDivisionError
+  spatial_field: null          # 0D хорошо перемешанная среда
+
+# 2. Molecular Species (редуцированная модель фермент E -> метаболит P)
+species:
+  - name: E
+    x0: 50.0                   # Старт в целевой стационарной точке E* = 50 (50% от E_open = 100)
+    tau_min: 30.0              # tau_E = 1 / k_deg_E = 30 мин
+    w_tx: 0.0                  # Без нагрузки объекта на шину РНКП
+    w_tl: 0.0                  # Без нагрузки объекта на шину рибосом
+
+  - name: P
+    x0: 300.0                  # Старт в целевой стационарной точке P* = 300 (50% от P_open = 600)
+    tau_min: 3.0               # tau_P = 1 / k_exp_P = 3 мин (быстрый оборот метаболита, k5 << k6)
+    w_tx: 0.0
+    w_tl: 0.0
+
+# 3. Nominal Kinetic Parameters (единицы: 1/ч и молекулы/ч)
+parameters:
+  beta_E: 200.0                # Макс. активность промотора (0.056 молек/с) -> E_open = 100
+  k_deg_E: 2.0                 # Распад/разбавление фермента k5 (5.56e-4 1/с, tau = 30 мин)
+  g_cat: 120.0                 # Эфф. оборот фермента g = k_cat*S/(Km+S) (0.033 1/с)
+  k_exp_P: 20.0                # Экспорт/расход продукта k6 (5.56e-3 1/с, tau = 3 мин)
+
+# 4. Plant Reactions (dE/dt = beta*(1-u) - k5*E, dP/dt = g*E - k6*P)
+reactions:
+  - id: R1_synth_E
+    reactants: {}
+    products: { E: 1 }
+    rate: "beta_E"
+
+  - id: R2_deg_E
+    reactants: { E: 1 }
+    products: {}
+    rate: "k_deg_E * E"
+
+  - id: R3_cat_P
+    reactants: {}
+    products: { P: 1 }
+    rate: "g_cat * E"
+
+  - id: R4_export_P
+    reactants: { P: 1 }
+    products: {}
+    rate: "k_exp_P * P"
+
+# 5. Controller Interface
+interface:
+  sensors: ["P"]               # Контроллер считывает только уровень метаболита P
+  forbidden_sensors: ["E"]     # Запрет на прямое считывание фермента
+
+  actuators:
+    - reaction: R1_synth_E     # Транскрипционная репрессия синтеза фермента: beta_E * (1 - u)
+      mode: repress
+      enabled: true
+
+  library:
+    allow_srna: false          # В статье чисто транскрипционный контроль (без sRNA)
+    allow_proteins: true       # Белковые транскрипционные факторы
+    direct_sensor_actuation: true  # Разрешает прямой метаболит-зависимый ТФ (как в Eq. 3 статьи)
+    max_nodes: 2               # Достаточно для сравнения прямой петли и 1–2-узлового каскада
+    max_edges: 3
+    hill_n_bounds: [1.2, 3.8]  # Весь диапазон лежит в зоне подавления шума (h > 1.164)
+    ctrl_param_uncertainty: 0.15
+
+# 6. Control Objectives & Safety Constraints
+objective:
+  t_horizon_min: 240.0         # 4 часа = 8 * tau_E (чистый стационар)
+
+  targets:
+    - name: "Metabolite_Homeostasis"
+      observable: "P"
+      weight: 1.0
+      reference:
+        type: formula
+        expr: "300.0"          # Уставка P* = 300 (u* = 0.50 — центр полосы подавления шума)
+
+  safety_ceilings:
+    P: 500.0                   # Мягкий потолок ниже P_open = 600 (Open-Loop нарушает, Closed-Loop проходит)
+  min_free_ribosomes: 0.01     # Фактически отключает жёсткий порог, но проходит проверку (0, 1)

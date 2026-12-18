@@ -1,0 +1,126 @@
+name: "Huang2018_Ribosome_Competition_Controller"
+
+# 1. Host Physiology (реалистичные параметры E. coli, шина ресурсов включена полностью)
+host:
+  mu_max: 1.0                  # Макс. скорость деления (1/ч, удвоение ~42 мин)
+  v_cell_fL: 1.0               # Объём клетки (фЛ)
+  k_rnase_saturation: 500.0    # Порог насыщения РНКазы E / Hfq (молекул)
+  spatial_field: null          # 0D-режим
+
+# 2. Molecular Species (целевой модуль GFP + индуцируемый конкурент RFP)
+species:
+  - name: mRNA_GFP
+    x0: 1.0
+    tau_min: 4.0               # tau = 1 / deg_mrna = 4 мин
+    w_tx: 0.002
+    w_tl: 0.004                # Умеренная нагрузка целевой мРНК на рибосомы
+
+  - name: GFP
+    x0: 0.0
+    tau_min: 20.0              # Быстро оборачиваемый репортёр (ssrA-тег, как в статье)
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: mRNA_RFP
+    x0: 0.0
+    tau_min: 4.0
+    w_tx: 0.002
+    w_tl: 0.022                # «Пылесос» рибосом: при включении просаживает Phi_TL вдвое
+
+  - name: RFP
+    x0: 0.0
+    tau_min: 40.0
+    w_tx: 0.0
+    w_tl: 0.0
+
+# 3. Nominal Kinetic Parameters (единицы: 1/ч и молекулы/ч)
+parameters:
+  k_tx_gfp: 600.0              # Сильный промотор GFP с запасом под регулирование
+  k_tl_gfp: 120.0              # Трансляция GFP (1/ч)
+  k_tx_rfp: 900.0              # Сильная индукция конкурента RFP на середине горизонта
+  k_tl_rfp: 30.0               # Трансляция RFP (1/ч, репортёр возмущения)
+  deg_mrna: 15.0               # Распад мРНК (1/ч, tau = 4 мин)
+  deg_gfp: 2.5                 # Активная деградация GFP (1/ч; не позволяет mu сократить Phi_TL)
+  deg_rfp: 1.0                 # Распад RFP (1/ч)
+
+# 4. Plant Reactions
+# Возмущение RFP включается плавной 5-минутной сигмоидой на t = 180 мин
+# с реалистичной 1% базальной утечкой промотора (для точной работы RSSA и LSODA)
+reactions:
+  - id: R1_tx_mRNA_GFP
+    reactants: {}
+    products: { mRNA_GFP: 1 }
+    rate: "k_tx_gfp * phi_tx"
+
+  - id: R2_deg_mRNA_GFP
+    reactants: { mRNA_GFP: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_GFP"
+
+  - id: R3_tl_GFP
+    reactants: {}
+    products: { GFP: 1 }
+    rate: "k_tl_gfp * mRNA_GFP * phi_tl"
+
+  - id: R4_deg_GFP
+    reactants: { GFP: 1 }
+    products: {}
+    rate: "(deg_gfp + mu) * GFP"
+
+  - id: R5_tx_mRNA_RFP
+    reactants: {}
+    products: { mRNA_RFP: 1 }
+    rate: "k_tx_rfp * (0.01 + 0.99 / (1.0 + exp(-(t - 180.0) / 5.0))) * phi_tx"
+
+  - id: R6_deg_mRNA_RFP
+    reactants: { mRNA_RFP: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_RFP"
+
+  - id: R7_tl_RFP
+    reactants: {}
+    products: { RFP: 1 }
+    rate: "k_tl_rfp * mRNA_RFP * phi_tl"
+
+  - id: R8_deg_RFP
+    reactants: { RFP: 1 }
+    products: {}
+    rate: "(deg_rfp + mu) * RFP"
+
+# 5. Controller Interface (свобода выбора актуатора + запрет прямого провода)
+interface:
+  sensors: ["GFP"]
+  forbidden_sensors: ["RFP", "mRNA_RFP"]
+
+  actuators:
+    - reaction: R1_tx_mRNA_GFP            # Выбор 1: транскрипционная репрессия (ТФ или sRNA)
+      mode: repress
+      enabled: true
+    - target_species: mRNA_GFP            # Выбор 2: посттранскрипционная деградация (как в Huang 2018)
+      mode: srna_degrade
+      enabled: true
+
+  library:
+    allow_srna: true                      # Разрешить быстрые sRNA-узлы (w_tl = 0)
+    allow_proteins: true                  # Разрешить белковые ТФ-узлы (w_tl > 0)
+    direct_sensor_actuation: false        # Обязателен минимум 1 реальный ген контроллера
+    max_nodes: 3
+    max_edges: 5
+    hill_n_bounds: [1.2, 3.8]
+    ctrl_param_uncertainty: 0.15
+
+# 6. Control Objectives & Safety Constraints
+objective:
+  t_horizon_min: 360.0                    # 6 часов: 0–180 мин выход на плато, 180–360 мин удар RFP
+
+  targets:
+    - name: "GFP_Adaptation_Plateau"
+      observable: "GFP"
+      weight: 1.0
+      reference:
+        type: formula
+        expr: "450.0 * (1.0 - exp(-t / 35.0))"
+
+  safety_ceilings:
+    GFP: 700.0                            # Open-Loop нарушает до t=180 (~1100), контроллер держит ~450
+  min_free_ribosomes: 0.40                # Отсеивает тяжёлые белковые контроллеры во время удара RFP

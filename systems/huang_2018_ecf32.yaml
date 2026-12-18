@@ -1,0 +1,142 @@
+name: "Huang2018_ECF32_sRNA_QuasiIntegral_Controller"
+
+# 1. Host Physiology (E. coli, full two-channel resource bus active)
+host:
+  mu_max: 1.0                  # Max specific growth rate (1/h)
+  v_cell_fL: 1.0               # Cell volume (fL)
+  k_rnase_saturation: 500.0    # RNase E / Hfq saturation threshold (molecules)
+  spatial_field: null          # 0D well-mixed
+
+# 2. Molecular Species (bicistronic GFP-ECF32 target operon + inducible RFP competitor)
+species:
+  - name: mRNA_GFP
+    x0: 1.0
+    tau_min: 4.0               # tau = 1 / deg_mrna = 4 min
+    w_tx: 0.002
+    w_tl: 0.005                # Ribosome load of bicistronic GFP-ECF32 transcript
+
+  - name: GFP
+    x0: 0.0
+    tau_min: 20.0              # ssrA-tagged reporter (biochemically inert)
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: ECF32
+    x0: 0.0
+    tau_min: 20.0              # Co-translated orthogonal sigma factor sensor (ssrA-tagged)
+    w_tx: 0.0
+    w_tl: 0.0
+
+  - name: mRNA_RFP
+    x0: 0.0
+    tau_min: 4.0
+    w_tx: 0.002
+    w_tl: 0.022                # Heavy ribosome competitor induced at t = 180 min
+
+  - name: RFP
+    x0: 0.0
+    tau_min: 40.0
+    w_tx: 0.0
+    w_tl: 0.0
+
+# 3. Nominal Kinetic Parameters (1/h and molecules/h)
+parameters:
+  k_tx_gfp: 600.0              # Strong target promoter with headroom for closed-loop control
+  k_tl_gfp: 120.0              # GFP translation rate (1/h)
+  k_tl_ecf32: 120.0            # Co-translated ECF32 rate (1/h)
+  k_tx_rfp: 900.0              # Competitor induction strength at t = 180 min
+  k_tl_rfp: 30.0               # RFP translation rate (1/h)
+  deg_mrna: 15.0               # mRNA turnover (1/h, tau = 4 min)
+  deg_gfp: 2.5                 # Active ssrA degradation of GFP (1/h)
+  deg_ecf32: 2.5               # Active ssrA degradation of ECF32 (1/h)
+  deg_rfp: 1.0                 # RFP turnover (1/h)
+
+# 4. Plant Reactions
+reactions:
+  - id: R1_tx_mRNA_GFP
+    reactants: {}
+    products: { mRNA_GFP: 1 }
+    rate: "k_tx_gfp * phi_tx"
+
+  - id: R2_deg_mRNA_GFP
+    reactants: { mRNA_GFP: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_GFP"
+
+  - id: R3_tl_GFP
+    reactants: {}
+    products: { GFP: 1 }
+    rate: "k_tl_gfp * mRNA_GFP * phi_tl"
+
+  - id: R3b_tl_ECF32
+    reactants: {}
+    products: { ECF32: 1 }
+    rate: "k_tl_ecf32 * mRNA_GFP * phi_tl"
+
+  - id: R4_deg_GFP
+    reactants: { GFP: 1 }
+    products: {}
+    rate: "(deg_gfp + mu) * GFP"
+
+  - id: R4b_deg_ECF32
+    reactants: { ECF32: 1 }
+    products: {}
+    rate: "(deg_ecf32 + mu) * ECF32"
+
+  - id: R5_tx_mRNA_RFP
+    reactants: {}
+    products: { mRNA_RFP: 1 }
+    rate: "k_tx_rfp * (0.01 + 0.99 / (1.0 + exp(-(t - 180.0) / 5.0))) * phi_tx"
+
+  - id: R6_deg_mRNA_RFP
+    reactants: { mRNA_RFP: 1 }
+    products: {}
+    rate: "(deg_mrna + mu) * mRNA_RFP"
+
+  - id: R7_tl_RFP
+    reactants: {}
+    products: { RFP: 1 }
+    rate: "k_tl_rfp * mRNA_RFP * phi_tl"
+
+  - id: R8_deg_RFP
+    reactants: { RFP: 1 }
+    products: {}
+    rate: "(deg_rfp + mu) * RFP"
+
+# 5. Controller Interface (only ECF32 is transcriptionally active; GFP is inert)
+interface:
+  sensors: ["ECF32"]
+  forbidden_sensors: ["GFP", "mRNA_GFP", "RFP", "mRNA_RFP"]
+
+  actuators:
+    - reaction: R1_tx_mRNA_GFP            # Option 1: transcriptional repression
+      mode: repress
+      enabled: true
+    - target_species: mRNA_GFP            # Option 2: post-transcriptional sRNA degradation
+      mode: srna_degrade
+      enabled: true
+
+  library:
+    allow_srna: true
+    allow_proteins: true
+    direct_sensor_actuation: false
+    max_nodes: 3
+    max_edges: 5
+    hill_n_bounds: [1.2, 3.8]
+    ctrl_param_uncertainty: 0.15
+
+# 6. Control Objectives & Safety Constraints
+objective:
+  t_horizon_min: 360.0
+
+  targets:
+    - name: "GFP_Adaptation_Plateau"
+      observable: "GFP"
+      weight: 1.0
+      reference:
+        type: formula
+        expr: "450.0 * (1.0 - exp(-t / 35.0))"
+
+  safety_ceilings:
+    GFP: 700.0
+  min_free_ribosomes: 0.40
