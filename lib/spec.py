@@ -5,8 +5,9 @@ Handles YAML loading, AST-safe formula compilation (for reaction rates,
 observables, analytical references, and logical gates), CSV reference
 interpolation, strict input/output port constraints, optional sRNA gating,
 stoichiometry construction, Lin's structural controllability check,
-design modes (synthesize / scaffold / retune / evaluate), and parts-library
-constraints (pairing_mode, extra_parts_lib, pin_parts, exclude_parts).
+design modes (synthesize / scaffold / retune / evaluate), parts-library
+constraints (pairing_mode, extra_parts_lib, pin_parts, exclude_parts),
+switchable cell_failure_mode, and supergraph / denoising configuration.
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ import yaml
 
 def _hill(x: Any, k: Any, n: Any) -> Any:
     x_pos = np.maximum(x, 0.0)
+    k_pos = np.maximum(k, 1e-30)
     xn = np.power(x_pos, n)
-    kn = np.power(k, n)
+    kn = np.power(k_pos, n)
     return xn / (kn + xn + 1e-30)
 
 
@@ -83,6 +85,9 @@ ALLOWED_AST_NODES = (
 VALID_DESIGN_MODES = ("synthesize", "scaffold", "retune", "evaluate")
 VALID_LOCK_LEVELS = ("none", "topology", "all")
 VALID_PAIRING_MODES = ("prefer", "strict", "off")
+VALID_CELL_FAILURE_MODES = ("tag", "safety_only", "cvar")
+VALID_SUPERGRAPH_LAYOUTS = ("flat", "layered")
+VALID_GROWTH_MODES = ("fixed", "auto_grow")
 
 
 class SpecValidationError(ValueError):
@@ -192,6 +197,7 @@ class ControllerNodeSpec:
     part_id: Optional[str] = None
     tf_family: Optional[str] = None
     lock: str = "topology"            # 'none' | 'topology' | 'all'
+    layer_id: int = 0                 # Future hook for layered supergraphs
 
 
 @dataclass
@@ -206,11 +212,35 @@ class ControllerEdgeSpec:
 
 
 @dataclass
+class ControllerSequestrationSpec:
+    species_a: str
+    species_b: str
+    k_seq: Optional[float] = None
+    lock: str = "topology"            # 'none' | 'topology' | 'all'
+
+
+@dataclass
 class ControllerSeedSpec:
     nodes: List[ControllerNodeSpec] = field(default_factory=list)
     edges: List[ControllerEdgeSpec] = field(default_factory=list)
+    sequestration: List[ControllerSequestrationSpec] = field(default_factory=list)
     from_json: Optional[str] = None
     select_rank: int = 1
+
+
+@dataclass
+class NodePortfolioSpec:
+    protein: int = 1
+    srna: int = 0
+
+
+@dataclass
+class DenoisingSpec:
+    enabled: bool = True
+    top_k_candidates: int = 8
+    warmstart_lna: bool = True
+    crn_cells: int = 24
+    track_anchor_weight: float = 10.0
 
 
 @dataclass
@@ -228,6 +258,42 @@ class LibrarySpec:
     exclude_parts: List[str] = field(default_factory=list)
 
 
+def default_node_portfolios(library: LibrarySpec) -> List[NodePortfolioSpec]:
+    """Builds sensible supergraph node-composition portfolios filtered by library rules."""
+    canonical = [
+        (1, 0),
+        (0, 1),
+        (2, 0),
+        (1, 1),
+        (2, 1),
+        (3, 0),
+        (1, 2),
+    ]
+    out: List[NodePortfolioSpec] = []
+    for n_prot, n_srna in canonical:
+        if n_prot > 0 and not library.allow_proteins:
+            continue
+        if n_srna > 0 and not library.allow_srna:
+            continue
+        if n_prot + n_srna > library.max_nodes:
+            continue
+        out.append(NodePortfolioSpec(protein=n_prot, srna=n_srna))
+    if not out and library.direct_sensor_actuation:
+        out.append(NodePortfolioSpec(protein=0, srna=0))
+    return out
+
+
+@dataclass
+class SupergraphSpec:
+    layout: str = "flat"              # 'flat' | 'layered' (future extension hook)
+    growth_mode: str = "fixed"        # 'fixed' | 'auto_grow' (future extension hook)
+    max_layers: int = 1
+    node_portfolios: List[NodePortfolioSpec] = field(default_factory=list)
+    prune_threshold: float = 0.08
+    ablation_tol_rel: float = 0.03
+    denoising: DenoisingSpec = field(default_factory=DenoisingSpec)
+
+
 @dataclass
 class InterfaceSpec:
     sensors: List[str]
@@ -236,6 +302,7 @@ class InterfaceSpec:
     forbidden_sensors: List[str] = field(default_factory=list)
     design_mode: str = "synthesize"   # 'synthesize' | 'scaffold' | 'retune' | 'evaluate'
     controller: Optional[ControllerSeedSpec] = None
+    supergraph: SupergraphSpec = field(default_factory=SupergraphSpec)
 
 
 @dataclass
@@ -263,6 +330,9 @@ class ObjectiveSpec:
     targets: List[TargetSpec]
     safety_ceilings: Dict[str, float] = field(default_factory=dict)
     min_free_ribosomes: float = 0.50
+    cell_failure_mode: str = "tag"    # 'tag' | 'safety_only' | 'cvar'
+    safety_violation_max_frac: float = 0.05
+    cvar_alpha: float = 0.25
 
 
 @dataclass
@@ -322,9 +392,41 @@ class ProblemSpec:
             controller_seed = ControllerSeedSpec(
                 nodes=[ControllerNodeSpec(**n) for n in ctrl_raw.get("nodes", [])],
                 edges=[ControllerEdgeSpec(**e) for e in ctrl_raw.get("edges", [])],
+                sequestration=[
+                    ControllerSequestrationSpec(**sq)
+                    for sq in ctrl_raw.get("sequestration", [])
+                ],
                 from_json=ctrl_raw.get("from_json"),
                 select_rank=int(ctrl_raw.get("select_rank", 1)),
             )
+
+        sg_raw = data["interface"].get("supergraph")
+        if sg_raw is not None:
+            dn_raw = dict(sg_raw.get("denoising") or {})
+            denoising = DenoisingSpec(
+                enabled=bool(dn_raw.get("enabled", True)),
+                top_k_candidates=int(dn_raw.get("top_k_candidates", 8)),
+                warmstart_lna=bool(dn_raw.get("warmstart_lna", True)),
+                crn_cells=int(dn_raw.get("crn_cells", 24)),
+                track_anchor_weight=float(dn_raw.get("track_anchor_weight", 10.0)),
+            )
+            port_raw = sg_raw.get("node_portfolios")
+            portfolios = (
+                [NodePortfolioSpec(**p) for p in port_raw]
+                if port_raw is not None
+                else default_node_portfolios(library)
+            )
+            supergraph = SupergraphSpec(
+                layout=str(sg_raw.get("layout", "flat")),
+                growth_mode=str(sg_raw.get("growth_mode", "fixed")),
+                max_layers=int(sg_raw.get("max_layers", 1)),
+                node_portfolios=portfolios,
+                prune_threshold=float(sg_raw.get("prune_threshold", 0.08)),
+                ablation_tol_rel=float(sg_raw.get("ablation_tol_rel", 0.03)),
+                denoising=denoising,
+            )
+        else:
+            supergraph = SupergraphSpec(node_portfolios=default_node_portfolios(library))
 
         interface = InterfaceSpec(
             sensors=list(data["interface"]["sensors"]),
@@ -333,6 +435,7 @@ class ProblemSpec:
             forbidden_sensors=list(data["interface"].get("forbidden_sensors", [])),
             design_mode=str(data["interface"].get("design_mode", "synthesize")),
             controller=controller_seed,
+            supergraph=supergraph,
         )
 
         targets: List[TargetSpec] = []
@@ -353,6 +456,9 @@ class ProblemSpec:
             targets=targets,
             safety_ceilings=dict(data["objective"].get("safety_ceilings", {})),
             min_free_ribosomes=float(data["objective"].get("min_free_ribosomes", 0.50)),
+            cell_failure_mode=str(data["objective"].get("cell_failure_mode", "tag")),
+            safety_violation_max_frac=float(data["objective"].get("safety_violation_max_frac", 0.05)),
+            cvar_alpha=float(data["objective"].get("cvar_alpha", 0.25)),
         )
         return cls(
             name=data["name"],
@@ -424,7 +530,7 @@ def _resolve_optional_path(raw_path: str, base_dir: Path) -> Path:
 
 def _load_circuit_from_json(
     json_path: Path, select_rank: int, design_mode: str
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     if not json_path.exists():
         raise SpecValidationError(f"controller.from_json file not found: {json_path}")
 
@@ -440,7 +546,11 @@ def _load_circuit_from_json(
                 f"pareto_rank={select_rank} not found in {json_path} "
                 f"(available: {[r.get('pareto_rank') for r in front]})."
             )
-        circ = entry.get("quantized_circuit") or entry.get("continuous_circuit")
+        circ = (
+            entry.get("quantized_circuit")
+            or entry.get("post_denoise_circuit")
+            or entry.get("continuous_circuit")
+        )
         bom = entry.get("bill_of_materials", {})
         bom_node_pids = {b["node_id"]: b.get("part_id") for b in bom.get("nodes", [])}
         bom_edge_pids = {b["edge"]: b.get("part_id") for b in bom.get("edges", [])}
@@ -463,7 +573,9 @@ def _load_circuit_from_json(
             else:
                 item["part_id"] = None
             edges.append(item)
-        return nodes, edges
+
+        seq = [dict(sq) for sq in circ.get("sequestration", [])]
+        return nodes, edges, seq
 
     # Case 2: candidates_*.json
     if "candidates" in payload:
@@ -471,12 +583,20 @@ def _load_circuit_from_json(
         idx = select_rank - 1
         if not (0 <= idx < len(cands)):
             raise SpecValidationError(f"select_rank={select_rank} out of range for {json_path}.")
-        circ = cands[idx]["circuit"]
-        return [dict(n) for n in circ.get("nodes", [])], [dict(e) for e in circ.get("edges", [])]
+        circ = cands[idx].get("post_denoise_circuit") or cands[idx]["circuit"]
+        return (
+            [dict(n) for n in circ.get("nodes", [])],
+            [dict(e) for e in circ.get("edges", [])],
+            [dict(sq) for sq in circ.get("sequestration", [])],
+        )
 
-    # Case 3: direct circuit JSON {"nodes": [...], "edges": [...]}
+    # Case 3: direct circuit JSON {"nodes": [...], "edges": [...], ...}
     if "nodes" in payload or "edges" in payload:
-        return [dict(n) for n in payload.get("nodes", [])], [dict(e) for e in payload.get("edges", [])]
+        return (
+            [dict(n) for n in payload.get("nodes", [])],
+            [dict(e) for e in payload.get("edges", [])],
+            [dict(sq) for sq in payload.get("sequestration", [])],
+        )
 
     raise SpecValidationError(f"Unrecognized controller JSON format in {json_path}.")
 
@@ -499,6 +619,7 @@ def _parse_controller_seed(
     default_lock = "all" if design_mode == "evaluate" else "topology"
     raw_nodes: List[Dict[str, Any]] = []
     raw_edges: List[Dict[str, Any]] = []
+    raw_seq: List[Dict[str, Any]] = []
 
     from_json_raw = ctrl_raw.get("from_json")
     select_rank = int(ctrl_raw.get("select_rank", 1))
@@ -507,9 +628,9 @@ def _parse_controller_seed(
     if from_json_raw:
         json_path = _resolve_optional_path(str(from_json_raw), yaml_dir)
         from_json_resolved = str(json_path)
-        raw_nodes, raw_edges = _load_circuit_from_json(json_path, select_rank, design_mode)
+        raw_nodes, raw_edges, raw_seq = _load_circuit_from_json(json_path, select_rank, design_mode)
 
-    # Inline YAML nodes/edges override or extend JSON-loaded seed
+    # Inline YAML nodes/edges/sequestration override or extend JSON-loaded seed
     if ctrl_raw.get("nodes"):
         node_idx = {n["id"]: i for i, n in enumerate(raw_nodes)}
         for nd in ctrl_raw["nodes"]:
@@ -528,6 +649,19 @@ def _parse_controller_seed(
                 raw_edges[edge_idx[key]].update(ed_copy)
             else:
                 raw_edges.append(ed_copy)
+
+    if ctrl_raw.get("sequestration"):
+        seq_idx = {
+            tuple(sorted((sq["species_a"], sq["species_b"]))): i
+            for i, sq in enumerate(raw_seq)
+        }
+        for sq in ctrl_raw["sequestration"]:
+            sq_copy = dict(sq)
+            key = tuple(sorted((sq_copy["species_a"], sq_copy["species_b"])))
+            if key in seq_idx:
+                raw_seq[seq_idx[key]].update(sq_copy)
+            else:
+                raw_seq.append(sq_copy)
 
     # Resolve part_id parameters if parts_lib is available
     if parts_lib is not None:
@@ -553,6 +687,10 @@ def _parse_controller_seed(
         if fam is not None and fam not in ("srna", "protein"):
             raise SpecValidationError(f"Invalid family='{fam}' on node '{nid}'. Expected 'srna' or 'protein'.")
 
+        layer_id = int(nd.get("layer_id", 0))
+        if layer_id < 0:
+            raise SpecValidationError(f"Invalid layer_id={layer_id} on node '{nid}'. Must be >= 0.")
+
         nodes.append(
             ControllerNodeSpec(
                 id=nid,
@@ -565,6 +703,7 @@ def _parse_controller_seed(
                 part_id=str(nd["part_id"]) if nd.get("part_id") else None,
                 tf_family=str(nd["tf_family"]) if nd.get("tf_family") else None,
                 lock=lock,
+                layer_id=layer_id,
             )
         )
 
@@ -606,6 +745,29 @@ def _parse_controller_seed(
             )
         )
 
+    sequestration: List[ControllerSequestrationSpec] = []
+    for sq in raw_seq:
+        sp_a = str(sq["species_a"]).strip()
+        sp_b = str(sq["species_b"]).strip()
+        lock = str(sq.get("lock", default_lock)).strip()
+        if sp_a not in seen_node_ids or sp_b not in seen_node_ids or sp_a == sp_b:
+            raise SpecValidationError(
+                f"Invalid sequestration pair ({sp_a}, {sp_b}). Must reference two distinct controller nodes."
+            )
+        if lock not in VALID_LOCK_LEVELS:
+            raise SpecValidationError(f"Invalid lock='{lock}' on sequestration ({sp_a}, {sp_b}).")
+        k_seq_val = float(sq["k_seq"]) if sq.get("k_seq") is not None else None
+        if k_seq_val is not None and k_seq_val < 0.0:
+            raise SpecValidationError(f"k_seq must be >= 0 for sequestration ({sp_a}, {sp_b}).")
+        sequestration.append(
+            ControllerSequestrationSpec(
+                species_a=sp_a,
+                species_b=sp_b,
+                k_seq=k_seq_val,
+                lock=lock,
+            )
+        )
+
     if design_mode in ("retune", "evaluate") and not any(e.target.startswith("act:") for e in edges):
         raise SpecValidationError(
             f"interface.design_mode='{design_mode}' requires at least one edge targeting an actuator ('act:0', ...)."
@@ -614,8 +776,90 @@ def _parse_controller_seed(
     return ControllerSeedSpec(
         nodes=nodes,
         edges=edges,
+        sequestration=sequestration,
         from_json=from_json_resolved,
         select_rank=select_rank,
+    )
+
+
+def _parse_supergraph_spec(
+    sg_raw: Optional[Dict[str, Any]],
+    library: LibrarySpec,
+) -> SupergraphSpec:
+    if not sg_raw:
+        return SupergraphSpec(node_portfolios=default_node_portfolios(library))
+
+    layout = str(sg_raw.get("layout", "flat")).strip()
+    if layout not in VALID_SUPERGRAPH_LAYOUTS:
+        raise SpecValidationError(
+            f"Invalid interface.supergraph.layout '{layout}'. Expected {VALID_SUPERGRAPH_LAYOUTS}."
+        )
+    growth_mode = str(sg_raw.get("growth_mode", "fixed")).strip()
+    if growth_mode not in VALID_GROWTH_MODES:
+        raise SpecValidationError(
+            f"Invalid interface.supergraph.growth_mode '{growth_mode}'. Expected {VALID_GROWTH_MODES}."
+        )
+    max_layers = int(sg_raw.get("max_layers", 1))
+    if max_layers < 1:
+        raise SpecValidationError("interface.supergraph.max_layers must be >= 1.")
+
+    prune_threshold = float(sg_raw.get("prune_threshold", 0.08))
+    if not (0.0 <= prune_threshold < 1.0):
+        raise SpecValidationError("interface.supergraph.prune_threshold must be in [0.0, 1.0).")
+
+    ablation_tol_rel = float(sg_raw.get("ablation_tol_rel", 0.03))
+    if ablation_tol_rel < 0.0:
+        raise SpecValidationError("interface.supergraph.ablation_tol_rel must be >= 0.0.")
+
+    port_raw = sg_raw.get("node_portfolios")
+    if port_raw is None:
+        portfolios = default_node_portfolios(library)
+    else:
+        portfolios = []
+        for idx, p in enumerate(port_raw):
+            n_prot = int(p.get("protein", 0))
+            n_srna = int(p.get("srna", 0))
+            if n_prot < 0 or n_srna < 0:
+                raise SpecValidationError(f"supergraph.node_portfolios[{idx}] counts must be >= 0.")
+            if n_prot > 0 and not library.allow_proteins:
+                raise SpecValidationError(
+                    f"supergraph.node_portfolios[{idx}] requests protein={n_prot} while allow_proteins=false."
+                )
+            if n_srna > 0 and not library.allow_srna:
+                raise SpecValidationError(
+                    f"supergraph.node_portfolios[{idx}] requests srna={n_srna} while allow_srna=false."
+                )
+            if n_prot + n_srna == 0 and not library.direct_sensor_actuation:
+                raise SpecValidationError(
+                    f"supergraph.node_portfolios[{idx}] has 0 nodes while direct_sensor_actuation=false."
+                )
+            if n_prot + n_srna > library.max_nodes:
+                raise SpecValidationError(
+                    f"supergraph.node_portfolios[{idx}] has {n_prot + n_srna} nodes > max_nodes={library.max_nodes}."
+                )
+            portfolios.append(NodePortfolioSpec(protein=n_prot, srna=n_srna))
+        if not portfolios:
+            raise SpecValidationError("supergraph.node_portfolios must not be empty if explicitly specified.")
+
+    dn_raw = sg_raw.get("denoising") or {}
+    denoising = DenoisingSpec(
+        enabled=bool(dn_raw.get("enabled", True)),
+        top_k_candidates=int(dn_raw.get("top_k_candidates", 8)),
+        warmstart_lna=bool(dn_raw.get("warmstart_lna", True)),
+        crn_cells=int(dn_raw.get("crn_cells", 24)),
+        track_anchor_weight=float(dn_raw.get("track_anchor_weight", 10.0)),
+    )
+    if denoising.top_k_candidates < 1 or denoising.crn_cells < 2 or denoising.track_anchor_weight < 0.0:
+        raise SpecValidationError("Invalid interface.supergraph.denoising bounds.")
+
+    return SupergraphSpec(
+        layout=layout,
+        growth_mode=growth_mode,
+        max_layers=max_layers,
+        node_portfolios=portfolios,
+        prune_threshold=prune_threshold,
+        ablation_tol_rel=ablation_tol_rel,
+        denoising=denoising,
     )
 
 
@@ -682,6 +926,8 @@ def _check_structural_controllability(spec: ProblemSpec) -> Dict[str, Any]:
     return {
         "lin_controllable": True,
         "design_mode": spec.interface.design_mode,
+        "cell_failure_mode": spec.objective.cell_failure_mode,
+        "supergraph_layout": spec.interface.supergraph.layout,
         "allowed_sensors": list(spec.interface.sensors),
         "forbidden_sensors": list(spec.interface.forbidden_sensors),
         "active_actuators": [
@@ -898,6 +1144,8 @@ def load_and_validate_spec(
                     f"exceeding library.max_edges={library.max_edges}."
                 )
 
+    supergraph = _parse_supergraph_spec(iface_raw.get("supergraph"), library)
+
     interface = InterfaceSpec(
         sensors=sensors,
         actuators=actuators,
@@ -905,6 +1153,7 @@ def load_and_validate_spec(
         forbidden_sensors=forbidden_sensors,
         design_mode=design_mode,
         controller=controller_seed,
+        supergraph=supergraph,
     )
 
     # 6. Objective
@@ -971,11 +1220,27 @@ def load_and_validate_spec(
     if not (0.0 <= min_free_ribosomes < 1.0):
         raise SpecValidationError("objective.min_free_ribosomes must be in [0.0, 1.0).")
 
+    cell_failure_mode = str(obj_raw.get("cell_failure_mode", "tag")).strip()
+    if cell_failure_mode not in VALID_CELL_FAILURE_MODES:
+        raise SpecValidationError(
+            f"Invalid objective.cell_failure_mode '{cell_failure_mode}'. "
+            f"Expected one of {VALID_CELL_FAILURE_MODES}."
+        )
+    safety_violation_max_frac = float(obj_raw.get("safety_violation_max_frac", 0.05))
+    if not (0.0 <= safety_violation_max_frac <= 1.0):
+        raise SpecValidationError("objective.safety_violation_max_frac must be in [0.0, 1.0].")
+    cvar_alpha = float(obj_raw.get("cvar_alpha", 0.25))
+    if not (0.0 < cvar_alpha <= 1.0):
+        raise SpecValidationError("objective.cvar_alpha must be in (0.0, 1.0].")
+
     objective = ObjectiveSpec(
         t_horizon_min=t_horizon_min,
         targets=targets,
         safety_ceilings=safety_ceilings,
         min_free_ribosomes=min_free_ribosomes,
+        cell_failure_mode=cell_failure_mode,
+        safety_violation_max_frac=safety_violation_max_frac,
+        cvar_alpha=cvar_alpha,
     )
 
     spec = ProblemSpec(
