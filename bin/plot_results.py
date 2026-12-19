@@ -545,7 +545,7 @@ def plot_denoising_ablation(
     if has_legend_b:
         ax.legend(frameon=False, fontsize=7.9, loc="best")
 
-    rank_lbl = f"Rank #{winner['pareto_rank']}" if "pareto_rank" in winner else "Unranked"
+    rank_lbl = f"Rank #{winner['pareto_rank']}" if winner.get("pareto_rank") is not None else "Unranked"
     nom_note = " | nominal kept" if (dd and winner.get("denoising_accepted") is False) else ""
     fig.suptitle(
         f"TRISMEGISTUS Stage 4 Denoising & Noise Decomposition — {spec.name} ({rank_lbl}{nom_note})",
@@ -585,7 +585,7 @@ def plot_pareto(
         comp = item.get("node_composition") or {}
         n_p = int(comp.get("protein", 0))
         n_r = int(comp.get("srna", 0))
-        is_front = "pareto_rank" in item
+        is_front = item.get("pareto_rank") is not None
         marker = "^" if (n_p == 0 and n_r == 0) else ("o" if n_p == 0 else ("s" if n_r == 0 else "D"))
         burden = float(fm.get("burden_mean", fm.get("resource_burden", 0.0)))
         track_val = float(fm.get("tracking_mse_norm", 0.0))
@@ -634,8 +634,8 @@ def plot_pareto(
         comp = item.get("node_composition") or {}
         n_p = int(comp.get("protein", 0))
         n_r = int(comp.get("srna", 0))
-        is_front = "pareto_rank" in item
-        accepted = bool(fm.get("cell_failure_accepted", True))
+        is_front = item.get("pareto_rank") is not None
+        accepted = bool(fm.get("cell_failure_accepted", True)) and bool(fm.get("functional_accepted", True))
         if not accepted:
             has_rejected = True
         if n_p == 0 and n_r == 0:
@@ -837,7 +837,7 @@ def plot_circuit_diagram(
         )
 
     fm = winner.get("final_metrics") or {}
-    rank_lbl = f"Rank #{winner['pareto_rank']}" if "pareto_rank" in winner else "Unranked"
+    rank_lbl = f"Rank #{winner['pareto_rank']}" if winner.get("pareto_rank") is not None else "Unranked"
     src_br = winner.get("portfolio") or winner.get("source_branch") or winner.get("source_stage") or "unknown"
     mse_s = _fmt_num(fm.get("tracking_mse_norm"), ".4f")
     phi_s = _fmt_num(fm.get("mean_phi_tl"), ".3f")

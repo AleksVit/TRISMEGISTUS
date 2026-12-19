@@ -346,18 +346,35 @@ def evaluate_cell_failure_policy(
     cell_rib_violated: np.ndarray,
     per_target_features: Dict[str, Dict[str, Any]],
     oracle_failure_baseline: Optional[Dict[str, Any]] = None,
+    non_responder_max_frac: Optional[float] = None,
+    stuck_high_max_frac: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Applies objective.cell_failure_mode:
-      - 'tag'         : annotate only; never reject based on noise/cell tails.
-      - 'safety_only' : reject only if excess fraction of cells violating safety
-                        ceilings or ribosome floor exceeds safety_violation_max_frac.
-      - 'cvar'        : compute upper-tail CVaR penalty on cell-level integral error
-                        (excess vs. oracle when available); never hard-rejects for noise.
+      * 'tag'         : annotate only; never hard-reject inside this function.
+      * 'safety_only' : reject if excess safety/ribosome violations exceed
+                        safety_violation_max_frac OR if dynamic targets collapse
+                        (excess non_responder / stuck_high above threshold).
+      * 'cvar'        : upper-tail CVaR penalty on cell-level integral error
+                        plus flatline penalty; rejects collapsed dynamic targets.
+
+    In ALL modes, functional_accepted and flatline_penalty are populated so
+    Stage 5 Pareto selection can exclude dead bricks without breaking Stage 1
+    Open-Loop diagnostics.
     """
     mode = str(spec.objective.cell_failure_mode)
     alpha = float(spec.objective.cvar_alpha)
     max_safety_frac = float(spec.objective.safety_violation_max_frac)
+    max_non_resp = float(
+        non_responder_max_frac
+        if non_responder_max_frac is not None
+        else getattr(spec.objective, "non_responder_max_frac", 0.50)
+    )
+    max_stuck_high = float(
+        stuck_high_max_frac
+        if stuck_high_max_frac is not None
+        else getattr(spec.objective, "stuck_high_max_frac", 0.50)
+    )
 
     safety_any_violated = np.logical_or(cell_safety_violated, cell_rib_violated)
     raw_safety_frac = float(np.mean(cell_safety_violated)) if cell_safety_violated.size else 0.0
@@ -368,19 +385,42 @@ def evaluate_cell_failure_policy(
 
     oracle_safety_frac = 0.0
     oracle_cvar_err = 0.0
+    oracle_non_resp_max = 0.0
+    oracle_stuck_high_max = 0.0
     if oracle_failure_baseline:
         oracle_safety_frac = float(oracle_failure_baseline.get("safety_any_cell_frac", 0.0))
         oracle_cvar_err = float(oracle_failure_baseline.get("cvar_cell_integral_err", 0.0))
+        oracle_non_resp_max = float(oracle_failure_baseline.get("non_responder_max_frac", 0.0))
+        oracle_stuck_high_max = float(oracle_failure_baseline.get("stuck_high_max_frac", 0.0))
 
     excess_safety_frac = max(0.0, raw_any_safety_frac - oracle_safety_frac)
     excess_cvar_err = max(0.0, cvar_err - oracle_cvar_err)
 
     tags: List[str] = []
     horizon = max(float(spec.objective.t_horizon_min), 1.0)
+    raw_non_resp_max = 0.0
+    raw_stuck_high_max = 0.0
+    swing_deficits: List[float] = []
+
     for t_name, feat in per_target_features.items():
-        if feat.get("non_responder_frac", 0.0) >= 0.05:
+        nr = float(feat.get("non_responder_frac", 0.0))
+        sh = float(feat.get("stuck_high_frac", 0.0))
+
+        # Using per-cell swing (not mean_traj) avoids falsely rejecting dephased oscillators
+        if feat.get("is_dynamic_target", False):
+            raw_non_resp_max = max(raw_non_resp_max, nr)
+            ref_sw = float(feat.get("ref_swing", 0.0))
+            if ref_sw > 1e-9:
+                sw_mean = float(feat.get("cell_swing_mean", 0.0))
+                swing_deficits.append(max(0.0, 1.0 - sw_mean / ref_sw))
+        if feat.get("is_returning_target", False):
+            raw_stuck_high_max = max(raw_stuck_high_max, sh)
+
+        if nr >= 0.05:
             tags.append(f"non_responders:{t_name}")
-        if feat.get("stuck_high_frac", 0.0) >= 0.05:
+        if nr >= max_non_resp:
+            tags.append(f"flatline:{t_name}")
+        if sh >= 0.05:
             tags.append(f"stuck_high:{t_name}")
         if feat.get("bimodal_flag", False):
             tags.append(f"bimodal:{t_name}")
@@ -393,30 +433,54 @@ def evaluate_cell_failure_policy(
     if raw_rib_frac > 0.0:
         tags.append("ribosome_floor_violated")
 
+    excess_non_resp = max(0.0, raw_non_resp_max - oracle_non_resp_max)
+    excess_stuck_high = max(0.0, raw_stuck_high_max - oracle_stuck_high_max)
+    swing_deficit_mean = float(np.mean(swing_deficits)) if swing_deficits else 0.0
+
+    functional_accepted = (
+        excess_non_resp < max_non_resp
+        and excess_stuck_high < max_stuck_high
+    )
+    flatline_penalty = float(excess_non_resp + excess_stuck_high + 0.5 * swing_deficit_mean)
+
     accepted = True
     failure_penalty = 0.0
     if mode == "tag":
         accepted = True
         failure_penalty = 0.0
     elif mode == "safety_only":
-        accepted = excess_safety_frac <= max_safety_frac
-        failure_penalty = max(0.0, excess_safety_frac - max_safety_frac)
+        safety_ok = excess_safety_frac <= max_safety_frac
+        accepted = bool(safety_ok and functional_accepted)
+        failure_penalty = float(
+            max(0.0, excess_safety_frac - max_safety_frac) + flatline_penalty
+        )
     elif mode == "cvar":
-        accepted = True
-        failure_penalty = excess_cvar_err if oracle_failure_baseline else cvar_err
+        accepted = bool(functional_accepted)
+        base_cvar = excess_cvar_err if oracle_failure_baseline else cvar_err
+        failure_penalty = float(base_cvar + 2.0 * flatline_penalty)
     else:
         raise ValueError(f"Unsupported cell_failure_mode: {mode}")
 
     return {
         "mode": mode,
         "accepted": bool(accepted),
+        "functional_accepted": bool(functional_accepted),
         "failure_penalty": float(failure_penalty),
+        "flatline_penalty": float(flatline_penalty),
         "tags": tags,
         "safety_cell_frac": raw_safety_frac,
         "ribosome_cell_frac": raw_rib_frac,
         "safety_any_cell_frac": raw_any_safety_frac,
         "oracle_safety_any_cell_frac": oracle_safety_frac,
         "tail_excess_safety_vs_oracle": float(excess_safety_frac),
+        "non_responder_max_frac": float(raw_non_resp_max),
+        "oracle_non_responder_max_frac": float(oracle_non_resp_max),
+        "tail_excess_non_resp_vs_oracle": float(excess_non_resp),
+        "non_responder_max_threshold": float(max_non_resp),
+        "stuck_high_max_frac": float(raw_stuck_high_max),
+        "oracle_stuck_high_max_frac": float(oracle_stuck_high_max),
+        "tail_excess_stuck_high_vs_oracle": float(excess_stuck_high),
+        "swing_deficit_mean": float(swing_deficit_mean),
         "cvar_alpha": alpha,
         "cvar_cell_integral_err": float(cvar_err),
         "oracle_cvar_cell_integral_err": oracle_cvar_err,
@@ -546,7 +610,7 @@ def score_circuit_ensemble(
     # Ribosome pool & host burden
     rib_floor = float(spec.objective.min_free_ribosomes)
     rib_viol_mask = phi_tl < rib_floor
-    cell_rib_violated = np.any(rib_viol_mask, axis=1)
+    cell_rib_violated = (np.mean(phi_tl < rib_floor, axis=1) >= 0.05)
     if rib_floor > 0.0:
         rib_exc = np.maximum(0.0, (rib_floor - phi_tl) / rib_floor)
         safety_loss += float(np.mean(rib_exc ** 2))

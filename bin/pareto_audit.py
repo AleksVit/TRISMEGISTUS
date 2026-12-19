@@ -198,12 +198,39 @@ def extract_final_metrics(scored: Dict[str, Any]) -> Dict[str, Any]:
     tracking_mse = float(scored["tracking_mse_norm"])
     safety_loss = float(scored["safety_loss"])
     failure_penalty = float(cf.get("failure_penalty", 0.0))
+    targets = scored.get("targets") or {}
+    fallback_nr_max = max(
+        (
+            float((td.get("cell_features") or {}).get("non_responder_frac", 0.0))
+            for td in targets.values()
+            if (td.get("cell_features") or {}).get("is_dynamic_target", False)
+        ),
+        default=0.0,
+    )
+    fallback_sh_max = max(
+        (
+            float((td.get("cell_features") or {}).get("stuck_high_frac", 0.0))
+            for td in targets.values()
+            if (td.get("cell_features") or {}).get("is_returning_target", False)
+        ),
+        default=0.0,
+    )
+    non_resp_max = float(cf.get("non_responder_max_frac", fallback_nr_max))
+    stuck_high_max = float(cf.get("stuck_high_max_frac", fallback_sh_max))
+    swing_deficit_mean = float(cf.get("swing_deficit_mean", 0.0))
+    flatline_penalty = float(cf.get("flatline_penalty", 0.0))
+    functional_accepted = bool(
+        cf["functional_accepted"]
+        if "functional_accepted" in cf
+        else (non_resp_max < 0.50 and stuck_high_max < 0.50)
+    )
 
     rank_score = (
         tracking_mse
         + 0.35 * noise_axis
         + 10.0 * safety_loss
         + (0.5 * failure_penalty if cf.get("mode") == "cvar" else 0.0)
+        + (1.0 * flatline_penalty if cf.get("mode") != "cvar" else 0.0)
     )
     return {
         "tracking_mse_norm": tracking_mse,
@@ -217,16 +244,82 @@ def extract_final_metrics(scored: Dict[str, Any]) -> Dict[str, Any]:
         "safety_loss": safety_loss,
         "safety_viol_fraction": float(cf.get("safety_cell_frac", 0.0)),
         "ribosome_viol_fraction": float(cf.get("ribosome_cell_frac", 0.0)),
+        "safety_any_viol_fraction": float(
+            cf.get(
+                "safety_any_cell_frac",
+                max(float(cf.get("safety_cell_frac", 0.0)), float(cf.get("ribosome_cell_frac", 0.0))),
+            )
+        ),
         "cvar_cell_integral_err": float(cf.get("cvar_cell_integral_err", 0.0)),
         "complexity": float(scored["complexity"]["total"]),
         "complexity_breakdown": scored["complexity"],
         "cell_failure_mode": str(cf["mode"]),
         "cell_failure_accepted": bool(cf["accepted"]),
+        "functional_accepted": functional_accepted,
         "cell_failure_penalty": failure_penalty,
+        "flatline_penalty": flatline_penalty,
+        "non_responder_max_frac": non_resp_max,
+        "stuck_high_max_frac": stuck_high_max,
+        "swing_deficit_mean": swing_deficit_mean,
         "cell_failure_tags": list(cf.get("tags", [])),
         "rank_score": float(rank_score),
         "pareto_vector": dict(pv),
     }
+
+
+def _cell_failure(rec: Dict[str, Any]) -> Dict[str, Any]:
+    ext = rec.get("extrinsic_audit_quantized") or {}
+    cf = ext.get("cell_failure")
+    return cf if isinstance(cf, dict) else {}
+
+
+def _non_responder_max(rec: Dict[str, Any]) -> float:
+    fm = rec.get("final_metrics") or {}
+    if "non_responder_max_frac" in fm:
+        return float(fm["non_responder_max_frac"])
+    cf = _cell_failure(rec)
+    if "non_responder_max_frac" in cf:
+        return float(cf["non_responder_max_frac"])
+    targets = (rec.get("extrinsic_audit_quantized") or {}).get("targets") or {}
+    return max(
+        (
+            float((td.get("cell_features") or {}).get("non_responder_frac", 0.0))
+            for td in targets.values()
+            if (td.get("cell_features") or {}).get("is_dynamic_target", False)
+        ),
+        default=0.0,
+    )
+
+
+def _stuck_high_max(rec: Dict[str, Any]) -> float:
+    fm = rec.get("final_metrics") or {}
+    if "stuck_high_max_frac" in fm:
+        return float(fm["stuck_high_max_frac"])
+    cf = _cell_failure(rec)
+    if "stuck_high_max_frac" in cf:
+        return float(cf["stuck_high_max_frac"])
+    targets = (rec.get("extrinsic_audit_quantized") or {}).get("targets") or {}
+    return max(
+        (
+            float((td.get("cell_features") or {}).get("stuck_high_frac", 0.0))
+            for td in targets.values()
+            if (td.get("cell_features") or {}).get("is_returning_target", False)
+        ),
+        default=0.0,
+    )
+
+
+def _is_functional_pass(rec: Dict[str, Any]) -> bool:
+    fm = rec.get("final_metrics") or {}
+    tags = fm.get("cell_failure_tags") or _cell_failure(rec).get("tags") or []
+    if any(str(t).startswith("flatline:") for t in tags):
+        return False
+    if "functional_accepted" in fm:
+        return bool(fm["functional_accepted"])
+    cf = _cell_failure(rec)
+    if "functional_accepted" in cf:
+        return bool(cf["functional_accepted"])
+    return _non_responder_max(rec) < 0.50 and _stuck_high_max(rec) < 0.50
 
 
 def compute_pareto_front(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -234,10 +327,36 @@ def compute_pareto_front(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     if not records:
         return []
     for r in records:
-        r.pop("pareto_rank", None)
+        r["pareto_rank"] = None
+        r["selection_status"] = None
 
-    accepted = [i for i, r in enumerate(records) if r["final_metrics"].get("cell_failure_accepted", True)]
-    pool = accepted if accepted else list(range(len(records)))
+    func_ok = [_is_functional_pass(r) for r in records]
+    safe_ok = [bool(r["final_metrics"].get("cell_failure_accepted", True)) for r in records]
+
+    live_and_safe = [i for i in range(len(records)) if func_ok[i] and safe_ok[i]]
+    live_only = [i for i in range(len(records)) if func_ok[i]]
+
+    if live_and_safe:
+        pool = live_and_safe
+    elif live_only:
+        pool = live_only
+        print(
+            "[WARN] No candidates passed both functional responsiveness and safety; "
+            "selecting Pareto front from live candidates with safety violations.",
+            file=sys.stderr,
+        )
+    else:
+        pool = list(range(len(records)))
+        print(
+            "[WARN] All candidates failed functional responsiveness (flatline/non-responder)!",
+            file=sys.stderr,
+        )
+
+    pool_set = set(pool)
+    for i, r in enumerate(records):
+        if i not in pool_set:
+            r["selection_status"] = "rejected_dead" if not func_ok[i] else "rejected_safety"
+
     objs = {
         i: (
             float(records[i]["final_metrics"]["tracking_mse_norm"]),
@@ -259,14 +378,18 @@ def compute_pareto_front(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         )
         if not dominated:
             front.append(records[i])
+        else:
+            records[i]["selection_status"] = "dominated"
 
     front.sort(key=lambda r: (
+        0 if _is_functional_pass(r) else 1,
         0 if r["final_metrics"].get("cell_failure_accepted", True) else 1,
         r["final_metrics"]["rank_score"],
         r["final_metrics"]["tracking_mse_norm"],
     ))
     for rank, item in enumerate(front, start=1):
         item["pareto_rank"] = rank
+        item["selection_status"] = "pareto_front"
     return front
 
 
@@ -644,9 +767,7 @@ def render_markdown_report(
         avail = ",".join(lib_info.get("available_families") or []) or "n/a"
         excl = ",".join(lib_info.get("exclude_parts") or []) or "none"
         lines.append(
-            f"- **Parts library:** `{lib_ver or 'custom'}` | `replace_base={bool(lib_info.get('replace_base', False))}` | "
-            f"`families=[{avail}]` | `seq_allowed={lib_info.get('sequestration_allowed', True)}` | "
-            f"`clip_hill_n={bool(lib_info.get('clip_hill_n', False))}` | `exclude=[{excl}]`"
+            f"- **Library:** `{lib_ver or 'unknown'}` | **Families:** `{avail}` | **Excluded:** `{excl}`"
         )
 
     lines += [
@@ -664,12 +785,22 @@ def render_markdown_report(
         else:
             noise = f"{fm['total_noise_norm']:.3f}*"
             has_no_oracle_noise = True
+        nr_max = _non_responder_max(item)
+        sh_max = _stuck_high_max(item)
+        is_dead = (not _is_functional_pass(item)) or (nr_max >= 0.50) or (sh_max >= 0.50)
+
         dd = item.get("denoising_deltas")
-        dn = (
-            f"{float(dd['excess_noise_reduction_pct']):+.1f}%" + ("" if item.get("denoising_accepted") else " (nom)")
-            if (dd and dd.get("excess_noise_reduction_pct") is not None)
-            else "n/a"
-        )
+        if is_dead:
+            if sh_max >= 0.50 and nr_max < 0.50:
+                dn = f"N/A (stuck_hi: {100.0 * sh_max:.1f}%)"
+            else:
+                dn = f"N/A (dead: {100.0 * nr_max:.1f}% nr)"
+        else:
+            dn = (
+                f"{float(dd['excess_noise_reduction_pct']):+.1f}%" + ("" if item.get("denoising_accepted") else " (nom)")
+                if (dd and dd.get("excess_noise_reduction_pct") is not None)
+                else "n/a"
+            )
         tags = list(fm["cell_failure_tags"])
         if bom.get("fallback_count"):
             tags.append(f"{bom['fallback_count']} FALLBACK")
@@ -677,10 +808,21 @@ def render_markdown_report(
             tags.append(f"{bom['out_of_range_edge_count']} OOR")
         if bom.get("out_of_range_seq_count"):
             tags.append(f"{bom['out_of_range_seq_count']} SEQ_OOR")
-        status = ("OK" if fm["cell_failure_accepted"] else "REJECTED") + (f" [{', '.join(tags)}]" if tags else "")
+        status = (
+            "OK" if (fm["cell_failure_accepted"] and not is_dead) else "REJECTED"
+        ) + (f" [{', '.join(tags)}]" if tags else "")
+        safe_any = float(fm.get("safety_any_viol_fraction", fm["safety_viol_fraction"]))
+        safe_ceil = float(fm["safety_viol_fraction"])
+        safe_rib = float(fm["ribosome_viol_fraction"])
+        if safe_rib > 0.0 and safe_ceil > 0.0:
+            safe_str = f"{100.0 * safe_any:.1f}% (c:{100.0 * safe_ceil:.0f}/r:{100.0 * safe_rib:.0f})"
+        elif safe_rib > 0.0:
+            safe_str = f"{100.0 * safe_any:.1f}% (rib)"
+        else:
+            safe_str = f"{100.0 * safe_any:.1f}%"
         lines.append(
             f"| **#{item['pareto_rank']}** | {topo} | {fm['tracking_mse_norm']:.4f} | {noise} | {dn} | "
-            f"{fm['mean_phi_tl']:.3f} ({fm['burden_mean']:.3f}) | {100.0 * fm['safety_viol_fraction']:.1f}% | "
+            f"{fm['mean_phi_tl']:.3f} ({fm['burden_mean']:.3f}) | {safe_str} | "
             f"{int(fm['complexity'])} | {bom.get('mean_quantization_drift', 0.0):.3f} | {status} |"
         )
 
@@ -708,9 +850,19 @@ def render_markdown_report(
                 f"Noise `{pre_ex['pareto_vector']['noise']:.3f}` -> `{post_ex['pareto_vector']['noise']:.3f}` -> `{fm['noise_axis']:.3f}`"
             )
         if dd := item.get("denoising_deltas"):
+            nr_max = _non_responder_max(item)
+            sh_max = _stuck_high_max(item)
+            if (not _is_functional_pass(item)) or (nr_max >= 0.50) or (sh_max >= 0.50):
+                dead_warn = (
+                    f" **[DEAD: {100.0 * sh_max:.1f}% stuck_hi]**"
+                    if (sh_max >= 0.50 and nr_max < 0.50)
+                    else f" **[DEAD: {100.0 * nr_max:.1f}% non-resp]**"
+                )
+            else:
+                dead_warn = ""
             lines.append(
                 f"- **Stage 4 Intrinsic:** excess_noise `{_fmt(dd.get('excess_noise_pre'))}` -> `{_fmt(dd.get('excess_noise_post'))}` "
-                f"(`{_fmt(dd.get('excess_noise_reduction_pct'), '+.1f')}%`), anchor_mse=`{_fmt(dd.get('anchor_mse_post'), '.4f')}`, accepted=`{item['denoising_accepted']}`"
+                f"(`{_fmt(dd.get('excess_noise_reduction_pct'), '+.1f')}%`), anchor_mse=`{_fmt(dd.get('anchor_mse_post'), '.4f')}`, accepted=`{item['denoising_accepted']}`{dead_warn}"
             )
         for nb in bom.get("nodes", []):
             lines.append(
@@ -1139,10 +1291,12 @@ def main() -> int:
     )
     for item in pareto_front:
         fm, c = item["final_metrics"], item["node_composition"]
+        safe_any = float(fm.get("safety_any_viol_fraction", fm["safety_viol_fraction"]))
         print(
             f"  #{item['pareto_rank']} [{item['portfolio']}] ({c['protein']}P/{c['srna']}R/{item['n_edges']}E/{item['n_seq']}S) | "
             f"MSE={fm['tracking_mse_norm']:.4f}, Noise={fm['noise_axis']:.3f}, "
-            f"Phi_TL={fm['mean_phi_tl']:.3f}, Safety={100.0 * fm['safety_viol_fraction']:.1f}%"
+            f"Phi_TL={fm['mean_phi_tl']:.3f}, Safety={100.0 * safe_any:.1f}% "
+            f"(ceil={100.0 * fm['safety_viol_fraction']:.1f}%, rib={100.0 * fm['ribosome_viol_fraction']:.1f}%)"
         )
     return 0
 
